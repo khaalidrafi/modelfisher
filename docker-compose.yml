@@ -1,0 +1,12 @@
+services:
+  gomodel:
+    image: enterpilot/gomodel
+    ports:
+      - "8080:8080"
+    volumes:
+      # Mount the full config directory so gomodel sees the same
+      # `config.yaml` that sync writes. Read-only because gomodel
+      # never needs to modify it.
+      - ./config:/app/config:ro
+    env_file:
+      - .env
