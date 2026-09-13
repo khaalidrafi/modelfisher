@@ -1,2 +1,17 @@
+# Secrets / local env
 .env
-scripts/__pycache__/
+
+# Generated runtime artifacts
+probe_cache.json
+config/config.yaml
+config/.llmfisher_last_sync
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Editor / OS
+*.bak
+.dir-locals.el

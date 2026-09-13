@@ -1,0 +1,2222 @@
+#!/usr/bin/env python3
+"""Tests for LLMFisher sync scripts.
+
+Run with: uv run python -m pytest scripts/test_sync.py -v
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+import yaml
+
+# Add scripts dir to path for imports
+sys.path.insert(0, str(Path(__file__).parent))
+
+from providers import (
+    _extract_message,
+    get_or_create_vm,
+    remove_vms_by_prefix,
+    remove_vms_by_marker,
+    update_provider_targets_in_vm,
+    load_cache,
+    is_cached_failure,
+    cache_failure,
+    cache_success,
+    build_cross_provider_vms,
+    purge_provider_references,
+    plan_resume,
+    PERMANENT_4XX,
+    bulk_retry_http0,
+    add_recovered_model,
+    remove_empty_providers,
+    ProbeResult,
+    filter_chat,
+    resolve_provider,
+    _key_env,
+    get_no_probe_filter,
+    is_vm_excluded,
+    is_openrouter_stealth,
+)
+from benchmarks import (
+    build_target_map,
+    match_and_rank,
+    apply_vm_rankings,
+    parse_ranking_spec,
+    benchmark_match_key,
+    BENCHMARK_FIELDS,
+)
+from providers import (
+    ensure_providers,
+)
+from sync import (
+    normalize_model_id,
+    ensure_virtual_models,
+    load_config,
+    save_config,
+    sanitize,
+)
+from agents import (
+    # opencode
+    build_gomodel_provider,
+    load_json,
+    save_json,
+    sync_opencode,
+    _strip_jsonc,
+    # goose
+    collect_model_ids,
+    build_custom_provider,
+    pick_default_model,
+    set_default_model,
+    sync_goose,
+    resolve_secret,
+    store_secret,
+    # registry
+    run_agents,
+)
+
+
+# --------------------------------------------------------------------------- #
+# _extract_message
+# --------------------------------------------------------------------------- #
+
+class TestExtractMessage:
+    def test_string_input(self):
+        assert _extract_message("hello") == "hello"
+
+    def test_openai_error_dict(self):
+        data = {"error": {"message": "Invalid key"}}
+        assert _extract_message(data) == "Invalid key"
+
+    def test_openai_error_string(self):
+        data = {"error": "Invalid key"}
+        assert _extract_message(data) == "Invalid key"
+
+    def test_cloudflare_errors_list(self):
+        data = {"errors": [{"message": "Account suspended"}]}
+        assert _extract_message(data) == "Account suspended"
+
+    def test_generic_message(self):
+        data = {"message": "Something went wrong"}
+        assert _extract_message(data) == "Something went wrong"
+
+    def test_fallback_to_json(self):
+        data = {"code": 500, "detail": "internal"}
+        result = _extract_message(data)
+        assert "500" in result
+        assert "internal" in result
+
+    def test_non_dict_non_string(self):
+        assert _extract_message(42) == "42"
+        assert _extract_message(None) == "None"
+
+    def test_empty_dict(self):
+        result = _extract_message({})
+        assert result == "{}"
+
+    def test_nested_error_without_message(self):
+        data = {"error": {"code": 403}}
+        result = _extract_message(data)
+        assert "403" in result
+
+
+# --------------------------------------------------------------------------- #
+# normalize_model_id
+# --------------------------------------------------------------------------- #
+
+class TestNormalizeModelId:
+    def test_basic(self):
+        assert normalize_model_id("gpt-4o") == "gpt-4o"
+
+    def test_free_suffix_colon(self):
+        assert normalize_model_id("model:free") == "model"
+
+    def test_free_suffix_dash(self):
+        assert normalize_model_id("model-free") == "model"
+
+    def test_provider_prefix(self):
+        assert normalize_model_id("openrouter/model-name") == "model-name"
+
+    def test_at_prefix(self):
+        assert normalize_model_id("@cf/org/model") == "model"
+
+    def test_double_dash_collapse(self):
+        assert normalize_model_id("model--name") == "model-name"
+
+    def test_empty_result(self):
+        assert normalize_model_id("") == ""
+
+    def test_only_special_chars(self):
+        assert normalize_model_id("---") == ""
+
+    def test_ollama_tag(self):
+        assert normalize_model_id("llama3:8b") == "llama3-8b"
+
+    def test_mixed_case(self):
+        assert normalize_model_id("GPT-4o-Mini") == "gpt-4o-mini"
+
+
+# --------------------------------------------------------------------------- #
+# normalize_name (benchmarks.py)
+# --------------------------------------------------------------------------- #
+
+class TestNormalizeName:
+    """normalize_name is now an alias for normalize_model_id — test unified behavior."""
+    def test_basic(self):
+        assert normalize_model_id("gpt-4o") == "gpt-4o"
+
+    def test_free_suffix_colon(self):
+        assert normalize_model_id("model:free") == "model"
+
+    def test_free_suffix_dash(self):
+        assert normalize_model_id("model-free") == "model"
+
+    def test_provider_prefix(self):
+        assert normalize_model_id("openrouter/model-name") == "model-name"
+
+    def test_keeps_hyphens(self):
+        assert normalize_model_id("gpt-4o-mini") == "gpt-4o-mini"
+
+    def test_lowercase(self):
+        assert normalize_model_id("GPT-4O") == "gpt-4o"
+
+    def test_cross_provider_description(self):
+        # Brackets/spaces are preserved — this is a display name, not a model ID
+        assert normalize_model_id("[cross-provider] qwen3 across providers") == "[cross-provider] qwen3 across providers"
+
+    def test_empty(self):
+        assert normalize_model_id("") == ""
+
+    def test_only_special_chars(self):
+        assert normalize_model_id("---") == ""
+
+    def test_dots_preserved(self):
+        assert normalize_model_id("qwen3.8-27b") == "qwen3.8-27b"
+
+    def test_at_prefix_stripped(self):
+        assert normalize_model_id("@cf/org/model") == "model"
+
+    def test_openrouter_free_router(self):
+        # "free" as a model name should not be stripped
+        assert normalize_model_id("openrouter/free") == "free"
+
+    def test_model_free_extra(self):
+        # Only the trailing free suffix is stripped
+        assert normalize_model_id("model:free:extra") == "model-free-extra"
+
+
+# --------------------------------------------------------------------------- #
+# ProbeResult
+# --------------------------------------------------------------------------- #
+
+class TestProbeResult:
+    def test_ok_is_free(self):
+        r = ProbeResult(ProbeResult.OK, 200)
+        assert r.is_free is True
+
+    def test_rate_limited_is_free(self):
+        r = ProbeResult(ProbeResult.RATE_LIMITED_BUT_FREE, 429)
+        assert r.is_free is True
+
+    def test_paid_is_not_free(self):
+        r = ProbeResult(ProbeResult.PAID, 429)
+        assert r.is_free is False
+
+    def test_failed_is_not_free(self):
+        r = ProbeResult(ProbeResult.FAILED, 500)
+        assert r.is_free is False
+
+
+# --------------------------------------------------------------------------- #
+# VM helpers
+# --------------------------------------------------------------------------- #
+
+class TestGetOrCreateVm:
+    def test_creates_new(self):
+        vms = []
+        vm = get_or_create_vm(vms, "free", "All free models")
+        assert vm["source"] == "free"
+        assert vm["targets"] == []
+        assert len(vms) == 1
+
+    def test_returns_existing(self):
+        existing = {"source": "free", "targets": [{"model": "a/b"}]}
+        vms = [existing]
+        vm = get_or_create_vm(vms, "free", "desc")
+        assert vm is existing
+        assert len(vms) == 1
+
+    def test_fixes_missing_targets(self):
+        vm = {"source": "free"}
+        vms = [vm]
+        result = get_or_create_vm(vms, "free", "desc")
+        assert result["targets"] == []
+
+
+class TestRemoveVmsByPrefix:
+    def test_removes_matching(self):
+        vms = [
+            {"source": "groq/model-a"},
+            {"source": "groq/model-b"},
+            {"source": "free"},
+        ]
+        result = remove_vms_by_prefix(vms, "groq/")
+        assert len(result) == 1
+        assert result[0]["source"] == "free"
+
+    def test_keeps_all_when_no_match(self):
+        vms = [{"source": "free"}, {"source": "groq"}]
+        result = remove_vms_by_prefix(vms, "groq/")
+        assert len(result) == 2
+
+    def test_empty_list(self):
+        assert remove_vms_by_prefix([], "groq/") == []
+
+
+class TestRemoveVmsByMarker:
+    def test_removes_obsolete(self):
+        vms = [
+            {"source": "llama", "description": "[cross-provider] llama across a, b"},
+            {"source": "qwen", "description": "[cross-provider] qwen across a, b"},
+        ]
+        valid = {"llama"}
+        result = remove_vms_by_marker(vms, "[cross-provider]", valid)
+        assert len(result) == 1
+        assert result[0]["source"] == "llama"
+
+    def test_keeps_non_matching_description(self):
+        vms = [
+            {"source": "free", "description": "All free models"},
+            {"source": "llama", "description": "[cross-provider] llama"},
+        ]
+        result = remove_vms_by_marker(vms, "[cross-provider]", {"llama"})
+        assert len(result) == 2
+
+
+class TestUpdateProviderTargetsInVm:
+    def test_replaces_provider_targets(self):
+        vm = {"targets": [
+            {"model": "groq/model-a"},
+            {"model": "groq/model-b"},
+            {"model": "gemini/model-c"},
+        ]}
+        update_provider_targets_in_vm(vm, "groq/", [{"model": "groq/model-x"}])
+        models = [t["model"] for t in vm["targets"]]
+        assert "groq/model-x" in models
+        assert "groq/model-a" not in models
+        assert "groq/model-b" not in models
+        assert "gemini/model-c" in models
+
+    def test_extends_empty_targets(self):
+        vm = {}
+        update_provider_targets_in_vm(vm, "groq/", [{"model": "groq/new"}])
+        assert len(vm["targets"]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# ensure_providers / ensure_virtual_models
+# --------------------------------------------------------------------------- #
+
+class TestEnsureProviders:
+    def test_creates_missing(self):
+        config = {}
+        result = ensure_providers(config)
+        assert result == {}
+        assert "providers" in config
+
+    def test_preserves_existing(self):
+        config = {"providers": {"groq": {}}}
+        result = ensure_providers(config)
+        assert "groq" in result
+
+    def test_replaces_non_dict(self):
+        config = {"providers": "invalid"}
+        result = ensure_providers(config)
+        assert result == {}
+
+
+class TestEnsureVirtualModels:
+    def test_creates_missing(self):
+        config = {}
+        result = ensure_virtual_models(config)
+        assert result == []
+        assert "virtual_models" in config
+
+    def test_preserves_existing(self):
+        config = {"virtual_models": [{"source": "free"}]}
+        result = ensure_virtual_models(config)
+        assert len(result) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Cache operations
+# --------------------------------------------------------------------------- #
+
+class TestCacheOperations:
+    def test_load_cache_missing_file(self, tmp_path):
+        cache = load_cache(tmp_path / "nonexistent.json")
+        assert cache == {"version": 1, "entries": {}}
+
+    def test_load_cache_valid(self, tmp_path):
+        path = tmp_path / "cache.json"
+        path.write_text(json.dumps({"version": 1, "entries": {"groq": {"m1": {"status": 403}}}}))
+        cache = load_cache(path)
+        assert cache["entries"]["groq"]["m1"]["status"] == 403
+
+    def test_load_cache_invalid_json(self, tmp_path):
+        path = tmp_path / "cache.json"
+        path.write_text("not json")
+        cache = load_cache(path)
+        assert cache == {"version": 1, "entries": {}}
+
+    def test_is_cached_failure_no_entry(self):
+        cache = {"entries": {}}
+        assert is_cached_failure(cache, "groq", "model-a") is False
+
+    def test_is_cached_failure_with_entry(self):
+        cache = {"entries": {"groq": {"model-a": {"status": 403}}}}
+        assert is_cached_failure(cache, "groq", "model-a") is True
+
+    def test_is_cached_failure_expired_ttl(self):
+        from datetime import datetime, timedelta, timezone
+        ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        cache = {"entries": {"groq": {"model-a": {"status": 403, "timestamp": ts}}}}
+        assert is_cached_failure(cache, "groq", "model-a", ttl_hours=1) is False
+
+    def test_is_cached_failure_not_expired_ttl(self):
+        from datetime import datetime, timedelta, timezone
+        ts = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+        cache = {"entries": {"groq": {"model-a": {"status": 403, "timestamp": ts}}}}
+        assert is_cached_failure(cache, "groq", "model-a", ttl_hours=1) is True
+
+    def test_cache_failure(self):
+        cache = {"entries": {}}
+        cache_failure(cache, "groq", "model-a", 403, "forbidden")
+        assert cache["entries"]["groq"]["model-a"]["status"] == 403
+        assert cache["entries"]["groq"]["model-a"]["reason"] == "forbidden"
+        assert "timestamp" in cache["entries"]["groq"]["model-a"]
+
+    def test_cache_failure_truncates_reason(self):
+        cache = {"entries": {}}
+        long_reason = "x" * 1000
+        cache_failure(cache, "groq", "m", 403, long_reason)
+        assert len(cache["entries"]["groq"]["m"]["reason"]) == 500
+
+    def test_cache_success(self):
+        cache = {"entries": {"groq": {"model-a": {"status": 403}}}}
+        cache_success(cache, "groq", "model-a")
+        assert "model-a" not in cache["entries"]["groq"]
+
+    def test_cache_success_no_entry(self):
+        cache = {"entries": {}}
+        cache_success(cache, "groq", "model-a")
+        assert "groq" not in cache["entries"]
+
+
+# --------------------------------------------------------------------------- #
+# sanitize
+# --------------------------------------------------------------------------- #
+
+class TestSanitize:
+    def test_dict(self):
+        obj = {"a": 1, "b": {"c": 2}}
+        result = sanitize(obj)
+        assert result == {"a": 1, "b": {"c": 2}}
+        assert result is not obj
+
+    def test_list(self):
+        obj = [1, [2, 3]]
+        result = sanitize(obj)
+        assert result == [1, [2, 3]]
+        assert result is not obj
+
+    def test_primitives(self):
+        assert sanitize("hello") == "hello"
+        assert sanitize(42) == 42
+        assert sanitize(None) is None
+
+
+# --------------------------------------------------------------------------- #
+# resolve_provider
+# --------------------------------------------------------------------------- #
+
+class TestResolveProvider:
+    def test_builtin(self):
+        builtin_dict = {"groq": "https://api.groq.com/openai/v1"}
+        result = resolve_provider("groq", {}, builtin_dict)
+        assert result["gomodel_type"] == "groq"
+        assert result["is_builtin"] is True
+        assert result["write_url"] is False
+
+    def test_custom_type(self):
+        cfg = {"type": "ollama", "base_url": "https://ollama.com/v1"}
+        result = resolve_provider("ollama-cloud", cfg, {})
+        assert result["gomodel_type"] == "ollama"
+        assert result["is_builtin"] is True
+        assert result["write_url"] is True
+
+    def test_default_openai(self):
+        cfg = {"base_url": "https://api.example.com/v1"}
+        result = resolve_provider("example", cfg, {})
+        assert result["gomodel_type"] == "openai"
+        assert result["is_builtin"] is False
+        assert result["write_url"] is True
+
+    def test_key_env_override(self):
+        cfg = {"api_key_env": "MY_CUSTOM_KEY"}
+        result = resolve_provider("example", cfg, {})
+        assert result["key_env"] == "MY_CUSTOM_KEY"
+
+    def test_key_env_default(self):
+        result = resolve_provider("my-provider", {}, {})
+        assert result["key_env"] == "MY_PROVIDER_API_KEY"
+
+
+class TestKeyEnv:
+    def test_basic(self):
+        assert _key_env("groq", None) == "GROQ_API_KEY"
+
+    def test_override(self):
+        assert _key_env("groq", "CUSTOM_KEY") == "CUSTOM_KEY"
+
+    def test_hyphenated_name(self):
+        assert _key_env("my-provider", None) == "MY_PROVIDER_API_KEY"
+
+
+# --------------------------------------------------------------------------- #
+# filter_chat
+# --------------------------------------------------------------------------- #
+
+class TestFilterChat:
+    def test_gemini_excludes_embedding(self):
+        models = [
+            {"id": "gemini-2.0-flash", "description": "chat"},
+            {"id": "text-embedding-004", "description": "embed"},
+        ]
+        result = filter_chat("gemini", models)
+        assert len(result) == 1
+        assert result[0]["id"] == "gemini-2.0-flash"
+
+    def test_gemini_excludes_tts(self):
+        models = [{"id": "gemini-tts-alpha", "description": "tts"}]
+        result = filter_chat("gemini", models)
+        assert len(result) == 0
+
+    def test_groq_excludes_whisper(self):
+        models = [
+            {"id": "llama-3.1-8b", "description": "chat"},
+            {"id": "whisper-large-v3", "description": "transcribe"},
+        ]
+        result = filter_chat("groq", models)
+        assert len(result) == 1
+
+    def test_openrouter_keeps_free_suffix(self):
+        models = [
+            {"id": "model-a:free", "description": "free"},
+            {"id": "model-b", "description": "paid", "pricing": {"prompt": "0.01"}},
+        ]
+        result = filter_chat("openrouter", models)
+        assert len(result) == 1
+        assert result[0]["id"] == "model-a:free"
+
+    def test_openrouter_keeps_zero_pricing(self):
+        models = [
+            {"id": "model-a", "description": "free", "pricing": {"prompt": "0", "completion": "0"}},
+        ]
+        result = filter_chat("openrouter", models)
+        assert len(result) == 1
+
+    def test_openrouter_excludes_tts(self):
+        models = [{"id": "openai-tts-1", "description": "tts"}]
+        result = filter_chat("openrouter", models)
+        assert len(result) == 0
+
+    def test_unknown_provider_passes_all(self):
+        models = [{"id": "any-model", "description": ""}]
+        result = filter_chat("unknown", models)
+        assert len(result) == 1
+
+    def test_cloudflare_excludes_flux(self):
+        models = [
+            {"id": "@cf/meta/llama-3.1-8b", "description": "chat"},
+            {"id": "@cf/stabilityai/stable-diffusion-xl", "description": "image"},
+        ]
+        result = filter_chat("cloudflare", models)
+        assert len(result) == 1
+
+
+# --------------------------------------------------------------------------- #
+# build_cross_provider_vms
+# --------------------------------------------------------------------------- #
+
+class TestBuildCrossProviderVms:
+    def test_creates_cross_provider_vm(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "llama-3.1-8b"}]},
+                "gemini": {"models": [{"id": "llama-3.1-8b"}]},
+            },
+            "virtual_models": [],
+        }
+        count = build_cross_provider_vms(config)
+        assert count == 1
+        vms = config["virtual_models"]
+        assert any(vm.get("source") == "llama-3.1-8b" for vm in vms)
+
+    def test_no_cross_provider(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "llama-3.1-8b"}]},
+                "gemini": {"models": [{"id": "gemma-2-9b"}]},
+            },
+            "virtual_models": [],
+        }
+        count = build_cross_provider_vms(config)
+        assert count == 0
+
+    def test_removes_obsolete_cross_provider(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "llama-3.1-8b"}]},
+            },
+            "virtual_models": [
+                {"source": "llama-3.1-8b", "description": "[cross-provider] llama across groq, gemini"},
+            ],
+        }
+        count = build_cross_provider_vms(config)
+        assert count == 0
+        assert len(config["virtual_models"]) == 0
+
+    def test_multiple_providers(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "qwen-2.5-72b"}]},
+                "openrouter": {"models": [{"id": "qwen-2.5-72b"}]},
+                "gemini": {"models": [{"id": "qwen-2.5-72b"}]},
+            },
+            "virtual_models": [],
+        }
+        count = build_cross_provider_vms(config)
+        assert count == 1
+        vm = [v for v in config["virtual_models"] if v.get("source") == "qwen-2.5-72b"][0]
+        assert len(vm["targets"]) == 3
+
+    def test_empty_providers(self):
+        config = {"providers": {}, "virtual_models": []}
+        count = build_cross_provider_vms(config)
+        assert count == 0
+
+
+# --------------------------------------------------------------------------- #
+# benchmarks: build_target_map
+# --------------------------------------------------------------------------- #
+
+class TestBuildTargetMap:
+    def test_basic(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "llama-3.1-8b"}]},
+            },
+        }
+        tm = build_target_map(config)
+        assert "llama-3-1-8b" in tm
+        assert tm["llama-3-1-8b"] == "groq/llama-3.1-8b"
+
+    def test_cross_provider_vm(self):
+        config = {
+            "providers": {},
+            "virtual_models": [
+                {"source": "llama", "description": "[cross-provider] llama across a, b"},
+            ],
+        }
+        tm = build_target_map(config)
+        assert "llama" in tm
+        assert tm["llama"] == "llama"
+
+    def test_empty_config(self):
+        tm = build_target_map({})
+        assert tm == {}
+
+
+# --------------------------------------------------------------------------- #
+# benchmarks: match_and_rank
+# --------------------------------------------------------------------------- #
+
+class TestMatchAndRank:
+    def test_basic_ranking(self):
+        items = [
+            {"name": "Model A", "slug": "model-a", "evaluations": {"score_a": 90}},
+            {"name": "Model B", "slug": "model-b", "evaluations": {"score_a": 80}},
+            {"name": "Model C", "slug": "model-c", "evaluations": {"score_a": 70}},
+        ]
+        target_map = {
+            "model-a": "groq/model-a",
+            "model-b": "groq/model-b",
+            "model-c": "groq/model-c",
+        }
+        with patch("benchmarks.BENCHMARK_FIELDS", {"test": {"ranking1": "score_a"}}):
+            ranked = match_and_rank(items, "test", ["ranking1"], target_map)
+        assert ranked["test-ranking1"] == [
+            "groq/model-a",
+            "groq/model-b",
+            "groq/model-c",
+        ]
+
+    def test_missing_field(self):
+        items = [{"name": "Model A", "slug": "model-a", "evaluations": {}}]
+        target_map = {"model-a": "groq/model-a"}
+        with patch("benchmarks.BENCHMARK_FIELDS", {"test": {"ranking1": "score_a"}}):
+            ranked = match_and_rank(items, "test", ["ranking1"], target_map)
+        assert ranked["test-ranking1"] == []
+
+    def test_no_matches(self):
+        items = [{"name": "Unknown", "slug": "unknown", "evaluations": {"score_a": 90}}]
+        target_map = {"model-a": "groq/model-a"}
+        with patch("benchmarks.BENCHMARK_FIELDS", {"test": {"ranking1": "score_a"}}):
+            ranked = match_and_rank(items, "test", ["ranking1"], target_map)
+        assert ranked["test-ranking1"] == []
+
+    def test_unknown_field_mapping(self):
+        items = [{"name": "Model A", "slug": "model-a", "evaluations": {"score_a": 90}}]
+        target_map = {"model-a": "groq/model-a"}
+        with patch("benchmarks.BENCHMARK_FIELDS", {"test": {}}):
+            ranked = match_and_rank(items, "test", ["ranking1"], target_map)
+        assert "test-ranking1" not in ranked
+
+
+# --------------------------------------------------------------------------- #
+# load_config
+# --------------------------------------------------------------------------- #
+
+class TestLoadConfig:
+    def test_missing_file(self):
+        result = load_config(Path("/nonexistent/config.yaml"))
+        assert result == {}
+
+    def test_valid_yaml(self, tmp_path):
+        path = tmp_path / "config.yaml"
+        path.write_text("providers:\n  groq:\n    type: groq\n")
+        result = load_config(path)
+        assert "providers" in result
+        assert "groq" in result["providers"]
+
+    def test_empty_file(self, tmp_path):
+        path = tmp_path / "config.yaml"
+        path.write_text("")
+        result = load_config(path)
+        assert result == {}
+
+
+# --------------------------------------------------------------------------- #
+# opencode_config_sync: build_gomodel_provider
+# --------------------------------------------------------------------------- #
+
+class TestBuildGoModelProvider:
+    def test_collects_real_models(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "llama-3.1-8b"}]},
+                "gemini": {"models": [{"id": "gemini-2.0-flash"}]},
+            },
+        }
+        result = build_gomodel_provider(config)
+        assert result["id"] == "gomodel"
+        assert result["name"] == "GoModel"
+        assert result["api"] == "openai"
+        assert "groq/llama-3.1-8b" in result["models"]
+        assert "gemini/gemini-2.0-flash" in result["models"]
+
+    def test_collects_virtual_models(self):
+        config = {
+            "providers": {},
+            "virtual_models": [
+                {"source": "free", "description": "All free models"},
+                {"source": "llama-31-8b", "description": "[cross-provider]"},
+            ],
+        }
+        result = build_gomodel_provider(config)
+        assert "free" in result["models"]
+        assert "llama-31-8b" in result["models"]
+
+    def test_avoids_double_prefix(self):
+        config = {
+            "providers": {
+                "openrouter": {"models": [{"id": "openrouter/free"}]},
+            },
+        }
+        result = build_gomodel_provider(config)
+        assert "openrouter/free" in result["models"]
+        assert "openrouter/openrouter/free" not in result["models"]
+
+    def test_empty_config(self):
+        result = build_gomodel_provider({})
+        assert result["models"] == {}
+
+    def test_skips_non_dict_providers(self):
+        config = {"providers": {"bad": "not-a-dict"}}
+        result = build_gomodel_provider(config)
+        assert result["models"] == {}
+
+    def test_skips_models_without_id(self):
+        config = {"providers": {"groq": {"models": [{"description": "no id"}]}}}
+        result = build_gomodel_provider(config)
+        assert result["models"] == {}
+
+    def test_env_and_base_url(self):
+        result = build_gomodel_provider({})
+        assert result["env"] == ["GOMODEL_MASTER_KEY"]
+        assert result["options"]["apiKey"] == "{env:GOMODEL_MASTER_KEY}"
+        assert result["options"]["baseURL"] == "http://localhost:8080/v1"
+
+
+# --------------------------------------------------------------------------- #
+# opencode_config_sync: load_json (JSONC)
+# --------------------------------------------------------------------------- #
+
+class TestLoadJson:
+    def test_missing_file(self, tmp_path):
+        assert load_json(tmp_path / "nope.jsonc") == {}
+
+    def test_valid_json(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"key": "value"}')
+        assert load_json(path) == {"key": "value"}
+
+    def test_strips_comments(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"key": "value" // comment\n}')
+        assert load_json(path) == {"key": "value"}
+
+    def test_strips_trailing_commas(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"key": "value",}')
+        assert load_json(path) == {"key": "value"}
+
+    def test_invalid_json(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text("not json at all")
+        assert load_json(path) is None
+
+    def test_url_in_string_preserved(self, tmp_path):
+        """Regression: '//' inside strings (URLs) must not be treated as comments."""
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"baseURL": "http://localhost:8080/v1"}')
+        result = load_json(path)
+        assert result == {"baseURL": "http://localhost:8080/v1"}
+
+    def test_block_comments(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text('{\n  /* block\n     comment */\n  "key": "value"\n}')
+        assert load_json(path) == {"key": "value"}
+
+    def test_escaped_quote_with_slashes(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"s": "quote \\" then http://x // not comment"}')
+        result = load_json(path)
+        assert result["s"] == 'quote " then http://x // not comment'
+
+    def test_trailing_comma_nested(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"a": {"b": 1,}, "c": [1, 2,]}')
+        assert load_json(path) == {"a": {"b": 1}, "c": [1, 2]}
+
+    def test_empty_file(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text("")
+        assert load_json(path) is None
+
+
+# --------------------------------------------------------------------------- #
+# opencode_config_sync: end-to-end sync (data-loss regressions)
+# --------------------------------------------------------------------------- #
+
+class TestSyncOpencodeConfig:
+    @pytest.fixture
+    def gomodel_config(self, tmp_path):
+        import yaml
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump({
+            "providers": {"groq": {"models": [{"id": "llama-3.1-8b"}]}},
+            "virtual_models": [{"source": "free", "description": "all free"}],
+        }))
+        return yaml.safe_load(path.read_text())
+
+    def test_user_settings_survive_resync(self, gomodel_config, tmp_path):
+        """Regression: re-running sync must not wipe user settings.
+
+        The old load_json corrupted URLs like http://localhost:8080/v1
+        (treated as // comments), failed to parse, returned {}, and the
+        subsequent write destroyed the user's entire OpenCode config.
+        """
+        oc_path = tmp_path / "opencode.jsonc"
+
+        sync_opencode(gomodel_config, oc_path)
+        # Simulate user customizing their config after first sync
+        data = json.loads(oc_path.read_text())
+        data["theme"] = "solarized"
+        data["keybinds"] = {"leader": "ctrl+a"}
+        oc_path.write_text(json.dumps(data, indent=2))
+
+        sync_opencode(gomodel_config, oc_path)
+        result = json.loads(oc_path.read_text())
+        assert result["theme"] == "solarized"
+        assert result["keybinds"] == {"leader": "ctrl+a"}
+        assert "gomodel" in result["provider"]
+
+    def test_user_providers_preserved(self, gomodel_config, tmp_path):
+        oc_path = tmp_path / "opencode.jsonc"
+        oc_path.write_text(json.dumps({
+            "provider": {
+                "anthropic": {"id": "anthropic", "models": {}},
+            },
+        }))
+        sync_opencode(gomodel_config, oc_path)
+        result = json.loads(oc_path.read_text())
+        assert "anthropic" in result["provider"]
+        assert "gomodel" in result["provider"]
+
+    def test_stale_autogen_providers_removed(self, gomodel_config, tmp_path):
+        """Entries generated by llmfisher (legacy localhost or new tag) are removed."""
+        oc_path = tmp_path / "opencode.jsonc"
+        oc_path.write_text(json.dumps({
+            "provider": {
+                # Legacy autogen (localhost baseURL) — should be removed
+                "bai": {"id": "bai", "api": "openai",
+                        "options": {"apiKey": "x",
+                                    "baseURL": "http://localhost:8080/v1"}},
+                # New-style tagged — should be removed
+                "anthropic": {"id": "anthropic", "api": "openai",
+                              "_generated_by": "llmfisher",
+                              "options": {"apiKey": "x",
+                                          "baseURL": "http://localhost:8080/v1"}},
+                # User provider (non-localhost, no tag) — must be preserved
+                "openai": {"id": "openai", "api": "openai",
+                           "options": {"apiKey": "x",
+                                       "baseURL": "https://api.openai.com/v1"}},
+                # Non-openai entry — always preserved
+                "gemini": {"id": "gemini"},
+            },
+        }))
+        sync_opencode(gomodel_config, oc_path)
+        result = json.loads(oc_path.read_text())
+        assert "bai" not in result["provider"]
+        assert "anthropic" not in result["provider"]
+        assert "openai" in result["provider"]
+        assert "gemini" in result["provider"]
+
+    def test_unparseable_config_backed_up(self, gomodel_config, tmp_path):
+        oc_path = tmp_path / "opencode.jsonc"
+        original = "{ completely broken content"
+        oc_path.write_text(original)
+        sync_opencode(gomodel_config, oc_path)
+        backups = list(tmp_path.glob("opencode.jsonc.bak.*"))
+        assert len(backups) == 1
+        assert backups[0].read_text() == original
+
+    def test_schema_added(self, gomodel_config, tmp_path):
+        oc_path = tmp_path / "opencode.jsonc"
+        sync_opencode(gomodel_config, oc_path)
+        result = json.loads(oc_path.read_text())
+        assert result["$schema"] == "https://opencode.ai/config.json"
+
+    def test_dry_run_does_not_write(self, gomodel_config, tmp_path):
+        oc_path = tmp_path / "opencode.jsonc"
+        sync_opencode(gomodel_config, oc_path, dry_run=True)
+        assert not oc_path.exists()
+
+
+# --------------------------------------------------------------------------- #
+# benchmarks: VM ranking (VM_BENCHMARK_RANKING)
+# --------------------------------------------------------------------------- #
+
+class TestParseRankingSpec:
+    def test_simple(self):
+        assert parse_ranking_spec("aa-coding") == ("aa", "coding")
+
+    def test_ranking_with_hyphen(self):
+        # benchmark "aa" is matched first, remainder is the ranking name
+        assert parse_ranking_spec("aa-web-dev") == ("aa", "web-dev")
+
+    def test_unknown_benchmark(self):
+        assert parse_ranking_spec("nope-coding") is None
+
+    def test_non_string(self):
+        assert parse_ranking_spec(None) is None
+        assert parse_ranking_spec(42) is None
+
+
+class TestApplyVmRankings:
+    def _config(self):
+        return {
+            "virtual_models": [
+                {"source": "free", "description": "All free chat models",
+                 "strategy": "round_robin",
+                 "targets": [{"model": "groq/m1"}, {"model": "gemini/m2"},
+                             {"model": "groq/m3"}]},
+                {"source": "other", "strategy": "round_robin",
+                 "targets": [{"model": "x/y"}]},
+            ],
+        }
+
+    def _ranked(self):
+        return {"aa-coding": ["gemini/m2", "groq/m1"]}
+
+    def test_reorders_by_rank_and_sets_failover(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            applied = apply_vm_rankings(config, self._ranked())
+        assert applied == {"free": 3}
+        vm = config["virtual_models"][0]
+        assert vm["strategy"] == "failover"
+        assert [t["model"] for t in vm["targets"]] == ["gemini/m2", "groq/m1", "groq/m3"]
+
+    def test_default_ranks_all_list_vms_when_api_key_set(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", "aa-coding"), \
+             patch.dict(os.environ, {"AA_API_KEY": "k"}):
+            applied = apply_vm_rankings(config, self._ranked())
+        assert set(applied) == {"free", "other"}
+        assert config["virtual_models"][0]["strategy"] == "failover"
+
+    def test_default_skips_when_api_key_missing(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", "aa-coding"), \
+             patch.dict(os.environ, {}, clear=True):
+            applied = apply_vm_rankings(config, self._ranked())
+        assert applied == {}
+        assert config["virtual_models"][0]["strategy"] == "round_robin"
+
+    def test_opt_out_via_none_override(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": None}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", "aa-coding"), \
+             patch.dict(os.environ, {"AA_API_KEY": "k"}):
+            applied = apply_vm_rankings(config, self._ranked())
+        assert applied == {"other": 1}
+        assert config["virtual_models"][0]["strategy"] == "round_robin"
+
+    def test_override_changes_spec(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-intelligence"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", "aa-coding"), \
+             patch.dict(os.environ, {"AA_API_KEY": "k"}):
+            applied = apply_vm_rankings(
+                config, {"aa-intelligence": ["groq/m3"], "aa-coding": ["gemini/m2"]})
+        vm = config["virtual_models"][0]
+        assert [t["model"] for t in vm["targets"]] == ["groq/m3", "groq/m1", "gemini/m2"]
+
+    def test_benchmark_vms_never_re_ranked(self):
+        config = {"virtual_models": [
+            {"source": "aa-coding", "strategy": "round_robin",
+             "targets": [{"model": "a/1"}, {"model": "b/2"}]},
+            {"source": "aa-intelligence", "strategy": "round_robin",
+             "targets": [{"model": "a/1"}]},
+        ]}
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", "aa-coding"), \
+             patch.dict(os.environ, {"AA_API_KEY": "k"}):
+            applied = apply_vm_rankings(config, {"aa-coding": ["b/2", "a/1"]})
+        assert applied == {}
+        assert config["virtual_models"][0]["strategy"] == "round_robin"
+
+    def test_default_ignores_unknown_benchmark(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", "bogus-coding"), \
+             patch.dict(os.environ, {"AA_API_KEY": "k"}):
+            assert apply_vm_rankings(config, self._ranked()) == {}
+
+    def test_unranked_targets_keep_original_order_at_end(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            apply_vm_rankings(config, {"aa-coding": ["gemini/m2"]})
+        vm = config["virtual_models"][0]
+        models = [t["model"] for t in vm["targets"]]
+        assert models == ["gemini/m2", "groq/m1", "groq/m3"]
+
+    def test_ranked_targets_not_in_vm_ignored(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            applied = apply_vm_rankings(config, {"aa-coding": ["zzz/not-here", "gemini/m2"]})
+        vm = config["virtual_models"][0]
+        assert applied == {"free": 3}
+        assert [t["model"] for t in vm["targets"]][0] == "gemini/m2"
+
+    def test_dry_run_does_not_modify(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            applied = apply_vm_rankings(config, self._ranked(), dry_run=True)
+        assert applied == {}
+        vm = config["virtual_models"][0]
+        assert vm["strategy"] == "round_robin"
+        assert [t["model"] for t in vm["targets"]] == ["groq/m1", "gemini/m2", "groq/m3"]
+
+    def test_no_matching_vm(self):
+        config = {"virtual_models": [{"source": "other", "targets": [{"model": "x/y"}]}]}
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            assert apply_vm_rankings(config, self._ranked()) == {}
+
+    def test_ranking_not_computed_skips(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            assert apply_vm_rankings(config, {"aa-intelligence": ["x"]}) == {}
+        assert config["virtual_models"][0]["strategy"] == "round_robin"
+
+    def test_unknown_spec_skips(self):
+        config = self._config()
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "bogus-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            assert apply_vm_rankings(config, self._ranked()) == {}
+        assert config["virtual_models"][0]["strategy"] == "round_robin"
+
+    def test_empty_config_no_crash(self):
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            assert apply_vm_rankings({}, self._ranked()) == {}
+
+    def test_vm_with_no_targets_skips(self):
+        config = {"virtual_models": [{"source": "free", "targets": []}]}
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            assert apply_vm_rankings(config, self._ranked()) == {}
+
+    def test_normalized_matching_maps_provider_targets(self):
+        """Regression: openrouter/minimax/minimax-m3:free must match ranked 'minimax-m3'."""
+        config = {"virtual_models": [
+            {"source": "free", "strategy": "round_robin",
+             "targets": [{"model": "bai/glm-5.3-flash"},
+                         {"model": "openrouter/cohere/north-mini-code:free"},
+                         {"model": "openrouter/minimax/minimax-m3:free"},
+                         {"model": "ollama-cloud/gpt-oss:20b"}]},
+        ]}
+        ranked = {"aa-coding": ["bai/glm-5.3-flash", "minimax-m3",
+                                "openrouter/cohere/north-mini-code:free"]}
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            apply_vm_rankings(config, ranked)
+        vm = config["virtual_models"][0]
+        models = [t["model"] for t in vm["targets"]]
+        # minimax (58.6) must rank above north-mini-code (36.5)
+        assert models.index("openrouter/minimax/minimax-m3:free") < \
+               models.index("openrouter/cohere/north-mini-code:free")
+        # unranked target stays at the end
+        assert models[-1] == "ollama-cloud/gpt-oss:20b"
+        assert vm["strategy"] == "failover"
+
+
+class TestEmptyProviderCleanup:
+    def test_remove_empty_providers(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "m1"}]},
+                "opencode": {"type": "openai", "models": []},
+                "navyai": {"type": "openai", "models": []},
+            },
+        }
+        removed = remove_empty_providers(config)
+        assert removed == ["opencode", "navyai"]
+        assert set(config["providers"]) == {"groq"}
+
+    def test_keeps_providers_with_models(self):
+        config = {"providers": {"groq": {"models": [{"id": "m1"}]}}}
+        assert remove_empty_providers(config) == []
+
+    def test_purge_provider_references(self):
+        config = {"virtual_models": [
+            {"source": "free", "targets": [{"model": "groq/m1"},
+                                           {"model": "opencode/m1"}]},
+            {"source": "opencode", "targets": [{"model": "opencode/m1"}]},
+            {"source": "groq", "targets": [{"model": "groq/m1"}]},
+        ]}
+        purge_provider_references(config, ["opencode"])
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert "opencode" not in vms
+        assert vms["free"]["targets"] == [{"model": "groq/m1"}]
+        assert vms["groq"]["targets"] == [{"model": "groq/m1"}]
+
+    def test_purge_noop_when_nothing_removed(self):
+        config = {"virtual_models": [{"source": "free", "targets": [{"model": "groq/m1"}]}]}
+        purge_provider_references(config, [])
+        assert config["virtual_models"][0]["targets"] == [{"model": "groq/m1"}]
+
+    def test_no_providers_key(self):
+        assert remove_empty_providers({}) == []
+
+
+# --------------------------------------------------------------------------- #
+# Resume planning
+# --------------------------------------------------------------------------- #
+
+class TestPlanResume:
+    ALL = ["bai", "cloudflare", "gemini", "groq", "gmi", "opencode", "openrouter", "zai"]
+
+    def test_start_over_always_resets(self):
+        state = {"target_providers": self.ALL, "completed": self.ALL}
+        names, reset = plan_resume(self.ALL, state, start_over=True)
+        assert names == self.ALL
+        assert reset is True
+
+    def test_exact_match_resumes(self):
+        state = {"target_providers": self.ALL,
+                 "completed": ["bai", "cloudflare", "gemini"]}
+        names, reset = plan_resume(self.ALL, state, start_over=False)
+        assert names == ["groq", "gmi", "opencode", "openrouter", "zai"]
+        assert reset is False
+
+    def test_all_completed_skips_to_end(self):
+        state = {"target_providers": self.ALL, "completed": self.ALL}
+        names, reset = plan_resume(self.ALL, state, start_over=False)
+        assert names == []
+        assert reset is False
+
+    def test_stale_target_list_still_resumes(self):
+        """Regression: state from an older provider set must not hard-reset."""
+        state = {"target_providers": ["bai", "cloudflare", "groq"],
+                 "completed": ["bai", "cloudflare"]}
+        names, reset = plan_resume(self.ALL, state, start_over=False)
+        assert "bai" not in names and "cloudflare" not in names
+        assert "groq" in names
+        assert reset is False
+
+    def test_empty_completed_resets(self):
+        state = {"target_providers": self.ALL, "completed": []}
+        names, reset = plan_resume(self.ALL, state, start_over=False)
+        assert names == self.ALL
+        assert reset is True
+
+    def test_no_intersection_resets(self):
+        state = {"target_providers": ["opencode"], "completed": ["opencode"]}
+        names, reset = plan_resume(["groq"], state, start_over=False)
+        assert names == ["groq"]
+        assert reset is True
+
+    def test_partial_intersection_resumes(self):
+        state = {"target_providers": ["opencode"], "completed": ["opencode"]}
+        names, reset = plan_resume(self.ALL, state, start_over=False)
+        assert "opencode" not in names
+        assert "groq" in names
+        assert reset is False
+
+    def test_completed_extra_entries_ignored(self):
+        state = {"target_providers": ["a", "b"],
+                 "completed": ["removed-provider", "groq"]}
+        names, reset = plan_resume(["groq", "zai"], state, start_over=False)
+        assert names == ["zai"]
+        assert reset is False
+
+
+class TestPermanent400:
+    def test_400_is_cached(self):
+        """400s (invalid request for that model) are permanent — but only the
+        ones that survive provider-specific quirks (gemini/cloudflare handle
+        their 400 semantics inside probe_model before this set is consulted)."""
+        assert 400 in PERMANENT_4XX
+
+
+# --------------------------------------------------------------------------- #
+# Bulk retry of HTTP-0 (connection) failures
+# --------------------------------------------------------------------------- #
+
+class TestBulkRetryHttp0:
+    def _args(self, tmp_path, dry_run=False):
+        import argparse
+        return argparse.Namespace(
+            dry_run=dry_run, api_key=None, timeout=5, retries=0, retry_sleep=0,
+            delay=0, cache_ttl=0, ignore_cache=False, cache_file=tmp_path / "c.json",
+        )
+
+    def _prov(self):
+        return {"gomodel_type": "openai", "is_builtin": False,
+                "probe_url": "https://x/v1", "write_url": True,
+                "key_env": "X_API_KEY"}
+
+    def _cache_with_http0(self):
+        return {"entries": {"groq": {
+            "m1": {"status": 0, "reason": "conn refused",
+                   "model": {"id": "m1", "description": "M1"},
+                   "timestamp": "2026-01-01T00:00:00+00:00"},
+            "m2": {"status": 0, "reason": "timeout",
+                   "model": {"id": "m2", "description": ""},
+                   "timestamp": "2026-01-01T00:00:00+00:00"},
+            "m3": {"status": 403, "reason": "forbidden",
+                   "timestamp": "2026-01-01T00:00:00+00:00"},
+        }}}
+
+    def test_recovers_and_updates_config(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+
+        def fake_probe(name, gtype, url, key, mid, **kw):
+            return ProbeResult(ProbeResult.OK, 200) if mid == "m1" \
+                else ProbeResult(ProbeResult.FAILED, 0, "still down")
+        monkeypatch.setattr(sync_mod, "probe_model", fake_probe)
+        monkeypatch.setenv("X_API_KEY", "k")
+
+        cache = self._cache_with_http0()
+        config = {"providers": {}, "virtual_models": []}
+        all_providers = {"groq": self._prov()}
+        recovered = sync_mod.bulk_retry_http0(all_providers, config, cache,
+                                              self._args(tmp_path))
+        assert recovered == 1
+        # m1 recovered: added to config + VMs, removed from cache
+        entry = config["providers"]["groq"]
+        assert {"id": "m1", "description": "M1"} in entry["models"]
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert {"model": "groq/m1"} in vms["free"]["targets"]
+        assert {"model": "groq/m1"} in vms["groq"]["targets"]
+        assert "m1" not in cache["entries"]["groq"]
+        # m2 still failing: cached with refreshed timestamp
+        assert cache["entries"]["groq"]["m2"]["status"] == 0
+        # m3 (403) untouched by bulk pass
+        assert cache["entries"]["groq"]["m3"]["status"] == 403
+
+    def test_dry_run_does_not_touch_config(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+        monkeypatch.setattr(sync_mod, "probe_model",
+                            lambda *a, **k: ProbeResult(ProbeResult.OK, 200))
+        monkeypatch.setenv("X_API_KEY", "k")
+        cache = self._cache_with_http0()
+        config = {"providers": {}, "virtual_models": []}
+        recovered = sync_mod.bulk_retry_http0({"groq": self._prov()}, config, cache,
+                                              self._args(tmp_path, dry_run=True))
+        assert recovered == 0
+        assert config["providers"] == {}
+        assert "m1" in cache["entries"]["groq"]  # cache untouched in dry-run
+
+    def test_skips_when_key_missing(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+        monkeypatch.delenv("X_API_KEY", raising=False)
+        cache = self._cache_with_http0()
+        config = {"providers": {}, "virtual_models": []}
+        recovered = sync_mod.bulk_retry_http0({"groq": self._prov()}, config, cache,
+                                              self._args(tmp_path))
+        assert recovered == 0
+        assert "m1" in cache["entries"]["groq"]
+
+    def test_skips_excluded_and_hardcoded_providers(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+        monkeypatch.setenv("OPENCODE_API_KEY", "k")
+        monkeypatch.setenv("ZAI_API_KEY", "k")
+        cache = {"entries": {
+            "opencode": {"f": {"status": 0, "reason": "x",
+                               "model": {"id": "f", "description": ""}}},
+            "zai": {"g": {"status": 0, "reason": "x",
+                          "model": {"id": "g", "description": ""}}},
+        }}
+        config = {"providers": {}, "virtual_models": []}
+        all_providers = {
+            "opencode": {"gomodel_type": "openai", "is_builtin": False,
+                         "probe_url": "https://oc/v1", "write_url": True,
+                         "key_env": "OPENCODE_API_KEY"},
+            "zai": {"gomodel_type": "zai", "is_builtin": True,
+                    "probe_url": "https://z/v4", "write_url": False,
+                    "key_env": "ZAI_API_KEY"},
+        }
+        recovered = sync_mod.bulk_retry_http0(all_providers, config, cache,
+                                              self._args(tmp_path))
+        assert recovered == 0
+        assert "f" in cache["entries"]["opencode"]
+        assert "g" in cache["entries"]["zai"]
+
+    def test_no_pending_does_nothing(self, tmp_path):
+        cache = {"entries": {"groq": {"m": {"status": 403, "reason": "x"}}}}
+        config = {"providers": {}, "virtual_models": []}
+        assert bulk_retry_http0({"groq": self._prov()}, config, cache,
+                                self._args(tmp_path)) == 0
+
+    def test_add_recovered_model_creates_entry(self, tmp_path):
+        config = {"providers": {}, "virtual_models": []}
+        add_recovered_model(config, "groq", self._prov(),
+                            {"id": "m9", "description": "D9"})
+        entry = config["providers"]["groq"]
+        assert entry["models"] == [{"id": "m9", "description": "D9"}]
+        assert entry["base_url"] == "https://x/v1"
+        assert entry["api_key"] == "${X_API_KEY}"
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert {"model": "groq/m9"} in vms["free"]["targets"]
+        assert {"model": "groq/m9"} in vms["groq"]["targets"]
+
+    def test_add_recovered_model_no_duplicates(self, tmp_path):
+        config = {"providers": {"groq": {"models": [{"id": "m9", "description": "old"}]}},
+                  "virtual_models": [
+                      {"source": "free", "targets": [{"model": "groq/m9"}]}]}
+        add_recovered_model(config, "groq", self._prov(),
+                            {"id": "m9", "description": "D9"})
+        assert config["providers"]["groq"]["models"] == [{"id": "m9", "description": "old"}]
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert vms["free"]["targets"].count({"model": "groq/m9"}) == 1
+
+    def test_sync_provider_caches_http0(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+        monkeypatch.setattr(sync_mod, "fetch_models",
+                            lambda *a, **k: [{"id": "m1", "description": ""}])
+        monkeypatch.setattr(sync_mod, "probe_model",
+                            lambda *a, **k: ProbeResult(ProbeResult.FAILED, 0, "conn reset"))
+        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+        monkeypatch.setenv("GROQ_API_KEY", "k")
+
+        import argparse
+        args = argparse.Namespace(
+            dry_run=False, api_key=None, timeout=5, retries=0, retry_sleep=0,
+            delay=0, cache_ttl=0, ignore_cache=False, cache_file=tmp_path / "c.json",
+        )
+        prov = {"gomodel_type": "openai", "is_builtin": False,
+                "probe_url": "https://x/v1", "write_url": True, "key_env": "GROQ_API_KEY"}
+        cache = {"entries": {}}
+        sync_mod.sync_provider("groq", prov, {"providers": {}, "virtual_models": []},
+                               cache, args)
+        entry = cache["entries"]["groq"]["m1"]
+        assert entry["status"] == 0
+        assert entry["model"] == {"id": "m1", "description": ""}
+
+
+# --------------------------------------------------------------------------- #
+# OpenRouter stealth + free VMs
+# --------------------------------------------------------------------------- #
+
+class TestOpenRouterStealth:
+    def test_routers_not_stealth(self):
+        for router in ("openrouter/auto", "openrouter/free", "openrouter/fusion",
+                       "openrouter/auto-beta", "openrouter/pareto-code",
+                       "openrouter/bodybuilder"):
+            assert is_openrouter_stealth(router) is False
+
+    def test_unknown_openrouter_models_are_stealth(self):
+        assert is_openrouter_stealth("openrouter/horizon-beta") is True
+        assert is_openrouter_stealth("openrouter/quasar-alpha") is True
+        assert is_openrouter_stealth("openrouter/sonoma-sky-alpha") is True
+
+    def test_other_authors_not_stealth(self):
+        assert is_openrouter_stealth("anthropic/claude-5") is False
+        assert is_openrouter_stealth("openrouter/free") is False
+
+    def test_filter_chat_keeps_stealth_regardless_of_pricing(self):
+        models = [
+            {"id": "openrouter/horizon-beta", "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "openrouter/quasar-alpha", "pricing": {"prompt": "0.001", "completion": "0.002"}},
+            {"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}},
+            {"id": "anthropic/claude-5", "pricing": {"prompt": "0.001"}},
+        ]
+        result = filter_chat("openrouter", models)
+        ids = [m["id"] for m in result]
+        assert ids == ["openrouter/horizon-beta", "openrouter/quasar-alpha"]
+
+    def test_sync_creates_free_and_stealth_vms(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+        models = [
+            {"id": "deepseek/deepseek-v4:free", "description": "", "pricing": {}},
+            {"id": "openrouter/horizon-beta", "description": "", "pricing": {"prompt": "0"}},
+            {"id": "minimax/minimax-m3:free", "description": "", "pricing": {}},
+        ]
+        monkeypatch.setattr(sync_mod, "fetch_models", lambda *a, **k: models)
+
+        class _Ok:
+            status = ProbeResult.OK
+            http_code = 200
+            reason = ""
+            is_free = True
+        monkeypatch.setattr(sync_mod, "probe_model", lambda *a, **k: _Ok())
+        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+
+        import argparse
+        args = argparse.Namespace(
+            dry_run=False, api_key=None, timeout=5, retries=0, retry_sleep=0,
+            delay=0, cache_ttl=0, ignore_cache=False, cache_file=tmp_path / "c.json",
+        )
+        prov = {"gomodel_type": "openrouter", "is_builtin": True,
+                "probe_url": "https://openrouter.ai/api/v1", "write_url": False,
+                "key_env": "OPENROUTER_API_KEY"}
+        config = {"providers": {}, "virtual_models": []}
+        tested, working, cached, _multimodal = sync_mod.sync_provider(
+            "openrouter", prov, config, {"entries": {}}, args)
+
+        assert working == 3
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        # VM targets are {provider}/{api-id}; stealth ids already carry the
+        # openrouter/ author prefix, hence the double segment.
+        assert [t["model"] for t in vms["openrouter"]["targets"]] == [
+            "openrouter/deepseek/deepseek-v4:free",
+            "openrouter/openrouter/horizon-beta",
+            "openrouter/minimax/minimax-m3:free",
+        ]
+        assert [t["model"] for t in vms["openrouter-stealth"]["targets"]] == [
+            "openrouter/openrouter/horizon-beta",
+        ]
+        # free router injected into provider entry only
+        ids = [m["id"] for m in config["providers"]["openrouter"]["models"]]
+        assert "openrouter/free" in ids
+
+    def test_stealth_vm_removed_when_no_stealth_models(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+        models = [{"id": "deepseek/deepseek-v4:free", "description": "", "pricing": {}}]
+        monkeypatch.setattr(sync_mod, "fetch_models", lambda *a, **k: models)
+
+        class _Ok:
+            status = ProbeResult.OK
+            http_code = 200
+            reason = ""
+            is_free = True
+        monkeypatch.setattr(sync_mod, "probe_model", lambda *a, **k: _Ok())
+        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+
+        import argparse
+        args = argparse.Namespace(
+            dry_run=False, api_key=None, timeout=5, retries=0, retry_sleep=0,
+            delay=0, cache_ttl=0, ignore_cache=False, cache_file=tmp_path / "c.json",
+        )
+        prov = {"gomodel_type": "openrouter", "is_builtin": True,
+                "probe_url": "https://openrouter.ai/api/v1", "write_url": False,
+                "key_env": "OPENROUTER_API_KEY"}
+        config = {"providers": {}, "virtual_models": [
+            {"source": "openrouter-stealth", "description": "old", "targets": []},
+        ]}
+        sync_mod.sync_provider("openrouter", prov, config, {"entries": {}}, args)
+        vms = {vm["source"] for vm in config["virtual_models"]}
+        assert "openrouter-stealth" not in vms
+        assert "openrouter" in vms
+
+    def test_openrouter_provider_vm_created(self, monkeypatch, tmp_path):
+        """openrouter provider VM is created during openrouter re-syncs."""
+        import providers as sync_mod
+        models = [{"id": "deepseek/deepseek-v4:free", "description": "", "pricing": {}}]
+        monkeypatch.setattr(sync_mod, "fetch_models", lambda *a, **k: models)
+
+        class _Ok:
+            status = ProbeResult.OK
+            http_code = 200
+            reason = ""
+            is_free = True
+        monkeypatch.setattr(sync_mod, "probe_model", lambda *a, **k: _Ok())
+        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+
+        import argparse
+        args = argparse.Namespace(
+            dry_run=False, api_key=None, timeout=5, retries=0, retry_sleep=0,
+            delay=0, cache_ttl=0, ignore_cache=False, cache_file=tmp_path / "c.json",
+        )
+        prov = {"gomodel_type": "openrouter", "is_builtin": True,
+                "probe_url": "https://openrouter.ai/api/v1", "write_url": False,
+                "key_env": "OPENROUTER_API_KEY"}
+        config = {"providers": {}, "virtual_models": []}
+        sync_mod.sync_provider("openrouter", prov, config, {"entries": {}}, args)
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert "openrouter" in vms
+        assert len(vms["openrouter"]["targets"]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# goose_config_sync
+# --------------------------------------------------------------------------- #
+
+class TestCollectModelIds:
+    def _config(self):
+        return {
+            "providers": {
+                "groq": {"models": [{"id": "m1"}, {"id": "m2"}]},
+                "openrouter": {"models": [{"id": "openrouter/free"}]},
+                "opencode": {"models": [{"id": "mimo-v2.5-free"}]},
+            },
+            "virtual_models": [
+                {"source": "free", "description": "all free"},
+                {"source": "opencode", "description": "client-only VM"},
+                {"source": "minimax-m3", "description": "[cross-provider] minimax-m3"},
+            ],
+        }
+
+    def test_collects_real_and_virtual(self):
+        models = collect_model_ids(self._config())
+        assert "groq/m1" in models
+        assert "groq/m2" in models
+        assert "openrouter/free" in models  # no double prefix
+        assert "free" in models
+        assert "minimax-m3" in models
+
+    def test_excludes_client_only_provider_and_vm(self):
+        models = collect_model_ids(self._config())
+        assert not any(m.startswith("opencode/") for m in models)
+        assert "opencode" not in models
+
+    def test_no_duplicates(self):
+        config = {"providers": {"groq": {"models": [{"id": "m1"}, {"id": "m1"}]}}}
+        assert collect_model_ids(config) == ["groq/m1"]
+
+    def test_empty_config(self):
+        assert collect_model_ids({}) == []
+
+
+class TestGooseProvider:
+    def test_shape(self):
+        p = build_custom_provider(["free", "groq/m1"])
+        assert p["name"] == "gomodel"
+        assert p["engine"] == "openai"
+        assert p["api_key_env"] == "GOMODEL_MASTER_KEY"
+        assert p["base_url"] == "http://localhost:8080/v1/chat/completions"
+        # goose 1.28 requires context_limit on every model entry
+        assert p["models"] == [{"name": "free", "context_limit": 128000},
+                               {"name": "groq/m1", "context_limit": 128000}]
+        assert p["supports_streaming"] is True
+
+    def test_pick_default_prefers_free_vm(self):
+        assert pick_default_model(["groq/m1", "free", "aa-coding"]) == "free"
+
+    def test_pick_default_fallback(self):
+        assert pick_default_model(["groq/m1"]) == "groq/m1"
+        assert pick_default_model([]) == "gpt-4o"
+
+
+@pytest.fixture
+def gomodel_config(tmp_path):
+    """Shared: minimal GoModel config dict for agent-sync tests."""
+    return {
+        "providers": {"groq": {"models": [{"id": "m1"}]}},
+        "virtual_models": [{"source": "free", "description": "all free"}],
+    }
+
+
+class TestGooseSync:
+    def test_writes_provider_json(self, gomodel_config, tmp_path):
+        out = tmp_path / "custom_providers" / "gomodel.json"
+        sync_goose(gomodel_config, out, {"store_secret": False})
+        data = json.loads(out.read_text())
+        assert data["name"] == "gomodel"
+        assert [m["name"] for m in data["models"]] == ["groq/m1", "free"]
+
+    def test_set_default_updates_goose_config(self, gomodel_config, tmp_path):
+        out = tmp_path / "gomodel.json"
+        goose_cfg = tmp_path / "goose_config.yaml"
+        goose_cfg.write_text(yaml.safe_dump({
+            "GOOSE_PROVIDER": "google",
+            "GOOSE_MODEL": "gemini-flash-latest",
+            "GOOSE_TELEMETRY_ENABLED": False,
+            "extensions": {"developer": {"enabled": True}},
+        }))
+        sync_goose(gomodel_config, out,
+                   {"set_default": True, "store_secret": False},
+                   goose_config_path=goose_cfg)
+        result = yaml.safe_load(goose_cfg.read_text())
+        assert result["GOOSE_PROVIDER"] == "gomodel"
+        assert result["GOOSE_MODEL"] == "free"
+        # everything else preserved
+        assert result["GOOSE_TELEMETRY_ENABLED"] is False
+        assert result["extensions"]["developer"]["enabled"] is True
+
+    def test_set_default_explicit_model(self, gomodel_config, tmp_path):
+        out = tmp_path / "gomodel.json"
+        goose_cfg = tmp_path / "goose_config.yaml"
+        goose_cfg.write_text(yaml.safe_dump({"GOOSE_PROVIDER": "google"}))
+        sync_goose(gomodel_config, out,
+                   {"set_default": True, "default_model": "groq/m1",
+                    "store_secret": False},
+                   goose_config_path=goose_cfg)
+        result = yaml.safe_load(goose_cfg.read_text())
+        assert result["GOOSE_MODEL"] == "groq/m1"
+
+    def test_dry_run_writes_nothing(self, gomodel_config, tmp_path):
+        out = tmp_path / "gomodel.json"
+        goose_cfg = tmp_path / "goose_config.yaml"
+        goose_cfg.write_text(yaml.safe_dump({"GOOSE_PROVIDER": "google"}))
+        sync_goose(gomodel_config, out,
+                   {"set_default": True, "store_secret": False},
+                   goose_config_path=goose_cfg, dry_run=True)
+        assert not out.exists()
+        assert yaml.safe_load(goose_cfg.read_text())["GOOSE_PROVIDER"] == "google"
+
+    def test_options_pass_via_config_dict(self, gomodel_config, tmp_path, monkeypatch):
+        """AGENTS['goose'] options flow into sync_goose via run_agents."""
+        out = tmp_path / "gomodel.json"
+        goose_cfg = tmp_path / "goose_config.yaml"
+        goose_cfg.write_text(yaml.safe_dump({"GOOSE_PROVIDER": "google"}))
+        monkeypatch.setattr("agents.GOOSE_CONFIG", goose_cfg)
+        monkeypatch.setattr("agents.GOOSE_OUTPUT", out)
+        monkeypatch.setattr("agents.AGENTS",
+                            {"goose": {"set_default": True, "store_secret": False}})
+        results = run_agents(gomodel_config)
+        assert "goose" in results
+        result = yaml.safe_load(goose_cfg.read_text())
+        assert result["GOOSE_PROVIDER"] == "gomodel"
+        assert result["GOOSE_MODEL"] == "free"
+
+    def test_output_option_redirects_write(self, gomodel_config, tmp_path, monkeypatch):
+        """'output' in the AGENTS entry overrides the default path."""
+        monkeypatch.setattr("agents.DOTFILES_DIR", "")  # no dotfiles redirect
+        monkeypatch.setattr("agents.AGENTS",
+                            {"goose": {"output": str(tmp_path / "redirected.json"),
+                                       "store_secret": False}})
+        results = run_agents(gomodel_config)
+        assert (tmp_path / "redirected.json").exists()
+        assert "redirected" in results["goose"]
+
+    def test_readonly_output_does_not_crash_run(self, gomodel_config, tmp_path, monkeypatch):
+        """A read-only output path is reported and skipped — other agents still run."""
+        monkeypatch.setattr("agents.DOTFILES_DIR", "")  # no dotfiles redirect
+        readonly_dir = tmp_path / "ro"
+        readonly_dir.mkdir()
+        readonly_dir.chmod(0o555)
+        monkeypatch.setattr("agents.AGENTS", {
+            "opencode": {"output": str(readonly_dir / "opencode.jsonc")},
+            "goose": {"output": str(tmp_path / "gomodel.json"), "store_secret": False},
+        })
+        results = run_agents(gomodel_config)
+        assert "opencode" not in results   # failed, reported
+        assert "goose" in results          # unaffected
+        readonly_dir.chmod(0o755)
+
+
+class TestDotfilesRedirect:
+    def test_global_redirect_by_default(self, gomodel_config, tmp_path, monkeypatch):
+        """DOTFILES_DIR set → ALL agents write to DOTFILES_DIR/.config/<rel>."""
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        monkeypatch.setattr("agents.AGENT_DEFAULT_OUTPUTS", {
+            "opencode": tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc",
+            "goose": tmp_path / "home" / ".config" / "goose" / "gomodel.json",
+        })
+        monkeypatch.setattr("agents.AGENTS",
+                            {"opencode": {}, "goose": {"store_secret": False}})
+        results = run_agents(gomodel_config)
+        assert (tmp_path / "dotfiles" / ".config" / "opencode" / "opencode.jsonc").exists()
+        assert (tmp_path / "dotfiles" / ".config" / "goose" / "gomodel.json").exists()
+        assert "opencode.jsonc" in results["opencode"]
+        assert "gomodel.json" in results["goose"]
+        # nothing written to the home paths
+        assert not (tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc").exists()
+
+    def test_per_agent_opt_out(self, gomodel_config, tmp_path, monkeypatch):
+        """'dotfiles': False opts an agent out of the global redirect."""
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        monkeypatch.setattr("agents.AGENT_DEFAULT_OUTPUTS", {
+            "opencode": tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc",
+            "goose": tmp_path / "home" / ".config" / "goose" / "gomodel.json",
+        })
+        monkeypatch.setattr("agents.AGENTS",
+                            {"opencode": {},                     # redirected
+                             "goose": {"dotfiles": False, "store_secret": False}})
+        results = run_agents(gomodel_config)
+        # goose: opted out → direct ~/.config write
+        assert (tmp_path / "home" / ".config" / "goose" / "gomodel.json").exists()
+        assert not (tmp_path / "dotfiles" / ".config" / "goose" / "gomodel.json").exists()
+        # opencode: still redirected (preserves opencode/ subdirectory)
+        assert (tmp_path / "dotfiles" / ".config" / "opencode" / "opencode.jsonc").exists()
+
+    def test_unset_env_falls_back_to_home(self, gomodel_config, tmp_path, monkeypatch):
+        """Unresolvable env var → write directly to the ~/.config path."""
+        monkeypatch.delenv("UNSET_DOTFILES_VAR", raising=False)
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$UNSET_DOTFILES_VAR")
+        monkeypatch.setattr("agents.AGENTS", {"goose": {"store_secret": False}})
+        out = tmp_path / "home" / ".config" / "goose" / "gomodel.json"
+        monkeypatch.setattr("agents.AGENT_DEFAULT_OUTPUTS", {"goose": out})
+        run_agents(gomodel_config)
+        assert out.exists()
+
+    def test_resolve_output_mapping(self, tmp_path, monkeypatch):
+        from agents import resolve_output
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        result = resolve_output(Path("~/.config/opencode/opencode.jsonc").expanduser())
+        assert result == tmp_path / ".config" / "opencode" / "opencode.jsonc"
+
+    def test_resolve_output_goose_mapping(self, tmp_path, monkeypatch):
+        from agents import resolve_output
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        result = resolve_output(
+            Path("~/.config/goose/custom_providers/gomodel.json").expanduser())
+        assert result == (tmp_path / ".config" / "goose" /
+                          "custom_providers" / "gomodel.json")
+
+
+class TestGooseSecretStorage:
+    def _env_file(self, tmp_path, content):
+        env = tmp_path / ".env"
+        env.write_text(content)
+        return env
+
+    def test_read_env_export_quoted(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("GOMODEL_MASTER_KEY", raising=False)
+        env = self._env_file(tmp_path, 'export GOMODEL_MASTER_KEY="s3cret\\N"\n')
+        assert resolve_secret("GOMODEL_MASTER_KEY", env) == "s3cret\\N"
+
+    def test_read_env_unquoted(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("GOMODEL_MASTER_KEY", raising=False)
+        env = self._env_file(tmp_path, "GOMODEL_MASTER_KEY=plain\n")
+        assert resolve_secret("GOMODEL_MASTER_KEY", env) == "plain"
+
+    def test_read_env_missing(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("GOMODEL_MASTER_KEY", raising=False)
+        env = self._env_file(tmp_path, "OTHER=x\n")
+        assert resolve_secret("GOMODEL_MASTER_KEY", env) == ""
+
+    def test_env_takes_priority(self, tmp_path, monkeypatch):
+        env = self._env_file(tmp_path, "GOMODEL_MASTER_KEY=from-file\n")
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "from-env")
+        assert resolve_secret("GOMODEL_MASTER_KEY", env) == "from-env"
+
+    def test_store_secret_merges(self, tmp_path):
+        secrets = tmp_path / "secrets.yaml"
+        secrets.write_text(yaml.safe_dump({"GROQ_API_KEY": "gsk_x"}))
+        store_secret(secrets, "GOMODEL_MASTER_KEY", "s3cret")
+        data = yaml.safe_load(secrets.read_text())
+        assert data == {"GROQ_API_KEY": "gsk_x", "GOMODEL_MASTER_KEY": "s3cret"}
+
+    def test_store_secret_idempotent(self, tmp_path):
+        secrets = tmp_path / "secrets.yaml"
+        store_secret(secrets, "GOMODEL_MASTER_KEY", "s3cret")
+        store_secret(secrets, "GOMODEL_MASTER_KEY", "s3cret")
+        assert yaml.safe_load(secrets.read_text()) == {"GOMODEL_MASTER_KEY": "s3cret"}
+
+    def test_store_secret_updates_value(self, tmp_path):
+        secrets = tmp_path / "secrets.yaml"
+        store_secret(secrets, "GOMODEL_MASTER_KEY", "old")
+        store_secret(secrets, "GOMODEL_MASTER_KEY", "new")
+        assert yaml.safe_load(secrets.read_text()) == {"GOMODEL_MASTER_KEY": "new"}
+
+    def test_store_secret_dry_run(self, tmp_path):
+        secrets = tmp_path / "secrets.yaml"
+        store_secret(secrets, "GOMODEL_MASTER_KEY", "s3cret", dry_run=True)
+        assert not secrets.exists()
+
+    def test_store_secret_skips_invalid_yaml(self, tmp_path):
+        secrets = tmp_path / "secrets.yaml"
+        secrets.write_text("{ invalid yaml [")
+        assert store_secret(secrets, "GOMODEL_MASTER_KEY", "s3cret") is False
+
+    def test_sync_stores_secret_from_env_file(self, gomodel_config, tmp_path, monkeypatch):
+        monkeypatch.delenv("GOMODEL_MASTER_KEY", raising=False)
+        env = self._env_file(tmp_path, 'export GOMODEL_MASTER_KEY="sk-test"\n')
+        out = tmp_path / "gomodel.json"
+        secrets = tmp_path / "secrets.yaml"
+        sync_goose(gomodel_config, out, {}, secrets_path=secrets, env_file=env)
+        assert yaml.safe_load(secrets.read_text()) == {"GOMODEL_MASTER_KEY": "sk-test"}
+
+    def test_sync_no_store_secret_flag(self, gomodel_config, tmp_path, monkeypatch):
+        monkeypatch.delenv("GOMODEL_MASTER_KEY", raising=False)
+        env = self._env_file(tmp_path, 'export GOMODEL_MASTER_KEY="sk-test"\n')
+        out = tmp_path / "gomodel.json"
+        secrets = tmp_path / "secrets.yaml"
+        sync_goose(gomodel_config, out, {"store_secret": False},
+                   secrets_path=secrets, env_file=env)
+        assert not secrets.exists()
+
+
+# --------------------------------------------------------------------------- #
+# benchmark_match_key
+# --------------------------------------------------------------------------- #
+
+class TestBenchmarkMatchKey:
+    def test_dots_to_dashes(self):
+        assert benchmark_match_key("mimo-v2.5-free") == "mimo-v2-5"
+
+    def test_free_suffix_stripped(self):
+        assert benchmark_match_key("deepseek-v4-flash-free") == "deepseek-v4-flash"
+
+    def test_contributor_tier_dropped(self):
+        assert benchmark_match_key("muse-spark-1.3-contributor-free") == "muse-spark-1-3"
+
+    def test_version_dashes(self):
+        assert benchmark_match_key("nemotron-3.5-lightning-free") == "nemotron-3-5-lightning"
+
+    def test_plain_name_unchanged(self):
+        assert benchmark_match_key("minimax-m3") == "minimax-m3"
+
+    def test_provider_prefix_stripped(self):
+        assert benchmark_match_key("openrouter/minimax/minimax-m3:free") == "minimax-m3"
+
+    def test_spaces_to_dashes(self):
+        assert benchmark_match_key("Muse Spark 1.3") == "muse-spark-1-3"
+
+    def test_real_aa_slugs_match_opencode_models(self):
+        """The real-world pairs that motivated benchmark_match_key."""
+        assert benchmark_match_key("mimo-v2.5-free") == benchmark_match_key("mimo-v2-5-0424") or \
+               benchmark_match_key("mimo-v2.5-free") == benchmark_match_key("MiMo-V2.5")
+        assert benchmark_match_key("nemotron-3.5-lightning-free") == \
+               benchmark_match_key("nemotron-3-5-lightning")
+
+
+# --------------------------------------------------------------------------- #
+# build_target_map: no-probe providers fully excluded
+# --------------------------------------------------------------------------- #
+
+class TestBuildTargetMapFallback:
+    def test_no_probe_provider_excluded_entirely(self):
+        """opencode models only live in the opencode VM — never in aa-* VMs."""
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "mimo-v2.5"}]},
+                "opencode": {"models": [{"id": "mimo-v2.5-free"},
+                                        {"id": "muse-spark-1.3-contributor-free"}]},
+            },
+        }
+        tm = build_target_map(config)
+        assert tm["mimo-v2-5"] == "groq/mimo-v2.5"
+        assert not any("opencode" in t for t in tm.values())
+        assert "muse-spark-1-3" not in tm
+
+    def test_cross_provider_vm_overrides_providers(self):
+        config = {
+            "providers": {"groq": {"models": [{"id": "x-1"}]}},
+            "virtual_models": [
+                {"source": "x-1", "description": "[cross-provider] x-1 across a, b"},
+            ],
+        }
+        tm = build_target_map(config)
+        assert tm["x-1"] == "x-1"
+
+
+# --------------------------------------------------------------------------- #
+# No-probe providers (opencode -free)
+# --------------------------------------------------------------------------- #
+
+class TestNoProbeFilters:
+    def test_opencode_has_filter(self):
+        f = get_no_probe_filter("opencode")
+        assert f is not None
+        assert f("deepseek-v4-flash-free") is True
+        assert f("claude-opus-5") is False
+        assert f("muse-spark-1.2-contributor-free") is True
+
+    def test_unknown_provider_no_filter(self):
+        assert get_no_probe_filter("groq") is None
+
+    def test_vm_exclusion(self):
+        assert is_vm_excluded("opencode") is True
+        assert is_vm_excluded("groq") is False
+
+    def test_cross_provider_vms_exclude_no_probe_providers(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "minimax-m3"}]},
+                "opencode": {"models": [{"id": "minimax-m3-free"}]},
+            },
+            "virtual_models": [],
+        }
+        count = build_cross_provider_vms(config)
+        assert count == 0
+        assert config["virtual_models"] == []
+
+    def test_build_target_map_no_probe_providers_excluded(self):
+        from benchmarks import build_target_map
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "m1"}]},
+                "opencode": {"models": [{"id": "deepseek-v4-flash-free"}]},
+            },
+        }
+        tm = build_target_map(config)
+        assert tm["m1"] == "groq/m1"
+        assert not any("opencode" in t for t in tm.values())
+
+
+class TestSyncProviderNoProbe:
+    def _args(self, tmp_path, dry_run=False):
+        import argparse
+        return argparse.Namespace(
+            dry_run=dry_run, api_key=None, timeout=5, retries=0,
+            retry_sleep=0, delay=0, cache_ttl=0, ignore_cache=False,
+            cache_file=tmp_path / "cache.json",
+        )
+
+    def _prov(self):
+        return {"gomodel_type": "openai", "is_builtin": False,
+                "probe_url": "https://opencode.ai/zen/v1", "write_url": True,
+                "key_env": "OPENCODE_API_KEY"}
+
+    def _run(self, monkeypatch, tmp_path, dry_run=False):
+        import providers as sync_mod
+        models = [
+            {"id": "deepseek-v4-flash-free", "description": ""},
+            {"id": "claude-opus-5", "description": ""},
+            {"id": "mimo-v2.5-free", "description": ""},
+        ]
+        monkeypatch.setattr(sync_mod, "fetch_models", lambda *a, **k: models)
+
+        def _no_probe(*a, **k):
+            raise AssertionError("probe_model must not be called for no-probe providers")
+        monkeypatch.setattr(sync_mod, "probe_model", _no_probe)
+        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+        monkeypatch.setenv("OPENCODE_API_KEY", "k")
+
+        config = {
+            "providers": {},
+            "virtual_models": [
+                {"source": "free", "description": "all free", "strategy": "failover",
+                 "targets": [{"model": "opencode/stale-free"},
+                             {"model": "groq/m1"}]},
+            ],
+        }
+        result = sync_mod.sync_provider("opencode", self._prov(), config,
+                                        {"entries": {}}, self._args(tmp_path, dry_run))
+        return result, config
+
+    def test_takes_free_models_without_probing(self, monkeypatch, tmp_path):
+        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path)
+        assert working == 2
+        entry = config["providers"]["opencode"]
+        ids = [m["id"] for m in entry["models"]]
+        assert ids == ["deepseek-v4-flash-free", "mimo-v2.5-free"]
+        assert entry["type"] == "openai"
+        assert entry["api_key"] == "${OPENCODE_API_KEY}"
+        assert entry["base_url"] == "https://opencode.ai/zen/v1"
+
+    def test_creates_opencode_vm_only(self, monkeypatch, tmp_path):
+        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path)
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert "opencode" in vms
+        assert vms["opencode"]["targets"] == [
+            {"model": "opencode/deepseek-v4-flash-free"},
+            {"model": "opencode/mimo-v2.5-free"},
+        ]
+        assert vms["opencode"]["strategy"] == "round_robin"
+
+    def test_free_vm_has_no_opencode_targets(self, monkeypatch, tmp_path):
+        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path)
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        free_models = [t["model"] for t in vms["free"]["targets"]]
+        assert free_models == ["groq/m1"]
+        assert not any(m.startswith("opencode/") for m in free_models)
+
+    def test_dry_run_writes_nothing(self, monkeypatch, tmp_path):
+        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path, dry_run=True)
+        assert working == 2
+        assert "providers" not in config or "opencode" not in config.get("providers", {})
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert "opencode" not in vms
+        # stale target still present in dry-run
+        assert {"model": "opencode/stale-free"} in vms["free"]["targets"]
+
+    def test_no_api_key_skips(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+        monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+        result, config = self._run_no_key(monkeypatch, tmp_path)
+        assert result == (0, 0, 0, [])
+        assert config.get("providers", {}) == {}
+
+    def _run_no_key(self, monkeypatch, tmp_path):
+        import providers as sync_mod
+        config = {"providers": {}, "virtual_models": []}
+        result = sync_mod.sync_provider("opencode", self._prov(), config,
+                                        {"entries": {}}, self._args(tmp_path))
+        return result, config
+
+
+class TestApplyVmRankingsTail:
+    """Tests that belong to TestApplyVmRankings but live here for clarity."""
+
+    def test_empty_ranking_config_noop_when_no_default(self):
+        config = {
+            "virtual_models": [
+                {"source": "free", "strategy": "round_robin",
+                 "targets": [{"model": "groq/m1"}]},
+            ],
+        }
+        with patch("benchmarks.VM_BENCHMARK_RANKING", {}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            assert apply_vm_rankings(config, {"aa-coding": ["x"]}) == {}
+        assert config["virtual_models"][0]["strategy"] == "round_robin"
+
+
+class TestRunBenchmarksAppliesVmRanking:
+    def test_end_to_end(self, tmp_path):
+        from benchmarks import run_benchmarks
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "m1"}, {"id": "m2"}, {"id": "m3"}]},
+            },
+            "virtual_models": [
+                {"source": "free", "description": "All free chat models",
+                 "strategy": "round_robin",
+                 "targets": [{"model": "groq/m1"}, {"model": "groq/m2"},
+                             {"model": "groq/m3"}]},
+            ],
+        }
+        items = [
+            {"name": "m2", "slug": "m2", "evaluations": {"score_a": 99}},
+            {"name": "m1", "slug": "m1", "evaluations": {"score_a": 50}},
+        ]
+        with patch("benchmarks.fetch_benchmark_data", return_value=items), \
+             patch("benchmarks.BENCHMARKS", {"aa": {"url": "http://x", "rankings": ["coding"]}}), \
+             patch("benchmarks.BENCHMARK_FIELDS", {"aa": {"coding": "score_a"}}), \
+             patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            results = run_benchmarks(config, tmp_path / "config.yaml")
+        vm = config["virtual_models"][0]
+        assert [t["model"] for t in vm["targets"]] == ["groq/m2", "groq/m1", "groq/m3"]
+        assert vm["strategy"] == "failover"
+        assert results["free"] == 3
+
+    def test_dry_run_leaves_vm_unranked(self, tmp_path):
+        from benchmarks import run_benchmarks
+        config = {
+            "providers": {"groq": {"models": [{"id": "m1"}]}},
+            "virtual_models": [
+                {"source": "free", "strategy": "round_robin",
+                 "targets": [{"model": "groq/m1"}]},
+            ],
+        }
+        items = [{"name": "m1", "slug": "m1", "evaluations": {"score_a": 99}}]
+        with patch("benchmarks.fetch_benchmark_data", return_value=items), \
+             patch("benchmarks.BENCHMARKS", {"aa": {"url": "http://x", "rankings": ["coding"]}}), \
+             patch("benchmarks.BENCHMARK_FIELDS", {"aa": {"coding": "score_a"}}), \
+             patch("benchmarks.VM_BENCHMARK_RANKING", {"free": "aa-coding"}), \
+             patch("benchmarks.VM_RANKING_DEFAULT", None):
+            run_benchmarks(config, tmp_path / "config.yaml", dry_run=True)
+        assert config["virtual_models"][0]["strategy"] == "round_robin"
+
+
+# --------------------------------------------------------------------------- #
+# utils: save_config key ordering
+# --------------------------------------------------------------------------- #
+
+class TestSaveConfigKeyOrder:
+    def test_virtual_models_after_providers(self, tmp_path):
+        config = {
+            "virtual_models": [{"source": "free", "targets": []}],
+            "providers": {"groq": {"type": "groq"}},
+        }
+        path = tmp_path / "config.yaml"
+        save_config(config, path)
+        keys = list(yaml.safe_load(path.read_text()).keys())
+        assert keys.index("providers") < keys.index("virtual_models")
+
+    def test_providers_already_first_stays(self, tmp_path):
+        config = {
+            "providers": {"groq": {"type": "groq"}},
+            "virtual_models": [{"source": "free", "targets": []}],
+            "extra_key": 1,
+        }
+        path = tmp_path / "config.yaml"
+        save_config(config, path)
+        keys = list(yaml.safe_load(path.read_text()).keys())
+        assert keys[0] == "providers"
+        assert keys[1] == "virtual_models"
+        assert keys[2] == "extra_key"
+
+
+# --------------------------------------------------------------------------- #
+# utils: normalize_model_id (comprehensive)
+# --------------------------------------------------------------------------- #
+
+class TestNormalizeModelIdComprehensive:
+    def test_real_world_groq(self):
+        assert normalize_model_id("llama-3.3-70b-versatile") == "llama-3.3-70b-versatile"
+
+    def test_real_world_openrouter(self):
+        # "openrouter/" prefix stripped, "free" is a model name not a suffix
+        assert normalize_model_id("openrouter/free") == "free"
+
+    def test_real_world_gemini(self):
+        assert normalize_model_id("gemini-2.0-flash") == "gemini-2.0-flash"
+
+    def test_real_world_cloudflare(self):
+        assert normalize_model_id("@cf/meta/llama-3.1-8b-instruct") == "llama-3.1-8b-instruct"
+
+    def test_real_world_ollama_tag(self):
+        assert normalize_model_id("llama3:8b") == "llama3-8b"
+
+    def test_colon_to_hyphen(self):
+        assert normalize_model_id("model:v1") == "model-v1"
+
+    def test_free_suffix_colon(self):
+        assert normalize_model_id("claude-3.5-sonnet:free") == "claude-3.5-sonnet"
+
+    def test_free_suffix_dash(self):
+        assert normalize_model_id("deepseek-r1-free") == "deepseek-r1"
+
+
+# --------------------------------------------------------------------------- #
+# cli dispatcher
+# --------------------------------------------------------------------------- #
+
+class TestCliDispatcher:
+    def test_unknown_command_exits(self, capsys):
+        import cli
+        with patch.object(sys, "argv", ["llmfisher", "bogus"]):
+            with pytest.raises(SystemExit):
+                cli.main()
+        assert "Unknown command: bogus" in capsys.readouterr().out
+
+    def test_help_prints_usage(self, capsys):
+        import cli
+        with patch.object(sys, "argv", ["llmfisher", "--help"]):
+            cli.main()
+        assert "usage: llmfisher" in capsys.readouterr().out
+
+    def test_dispatches_to_module_main(self, monkeypatch, capsys):
+        import cli
+        called = {}
+        monkeypatch.setattr(sys, "argv", ["llmfisher", "agents", "--dry-run"])
+
+        import agents
+        def fake_main():
+            called["argv"] = list(sys.argv)
+            called["module"] = "agents"
+        monkeypatch.setattr(agents, "main", fake_main)
+        cli.main()
+        assert called == {"argv": ["llmfisher agents", "--dry-run"], "module": "agents"}
+
+    def test_sync_alias_runs_sync_main(self, monkeypatch):
+        import cli
+        called = []
+        monkeypatch.setattr(sys, "argv", ["sync"])
+
+        import sync
+        monkeypatch.setattr(sync, "main", lambda: called.append("sync"))
+        cli.sync_main()
+        assert called == ["sync"]
+
+
+    def test_explicit_providers_bypasses_completed_state(self, monkeypatch):
+        """Explicit --providers must not skip if provider is in _sync_state.completed."""
+        import sync
+        from unittest.mock import MagicMock
+        from pathlib import Path
+        
+        test_args = MagicMock()
+        test_args.config = Path("fake.yaml")
+        test_args.cache_file = MagicMock()
+        test_args.cache_file.exists.return_value = False
+        test_args.cross_only = False
+        test_args.benchmarks = False
+        test_args.agents = False
+        test_args.list_providers = False
+        test_args.providers = "groq"
+        test_args.all = False
+        test_args.start_over = False
+        test_args.fresh = False
+        test_args.no_benchmarks = True
+        test_args.no_agents = True
+        test_args.dry_run = True
+        
+        monkeypatch.setattr(sync, "parse_args", lambda: test_args)
+        monkeypatch.setattr(sync, "load_config", lambda p: {})
+        
+        called_providers = []
+        import providers
+        monkeypatch.setattr(providers, "resolve_all_providers", lambda: {"groq": {"gomodel_type": "groq", "is_builtin": True, "probe_url": "u", "write_url": False, "key_env": "K"}})
+        monkeypatch.setattr(providers, "load_cache", lambda p: {"_sync_state": {"target_providers": ["groq"], "completed": ["groq"]}})
+        monkeypatch.setattr(providers, "sync_provider", lambda name, prov, cfg, cache, args: (called_providers.append(name) or (1, 1, 0, [])))
+        monkeypatch.setattr(providers, "bulk_retry_http0", lambda *a: None)
+        monkeypatch.setattr(providers, "build_cross_provider_vms", lambda *a: 0)
+        monkeypatch.setattr(providers, "purge_provider_references", lambda *a: None)
+        monkeypatch.setattr(providers, "remove_empty_providers", lambda *a: [])
+        
+        sync.main()
+        assert called_providers == ["groq"]
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
