@@ -1,12 +1,61 @@
+# --------------------------------------------------------------------------- #
+# LLMFisher + GoModel
+#
+# Usage:
+#   docker compose up
+#
+# On boot: llmfisher syncs once, exits, then gomodel starts.
+# --------------------------------------------------------------------------- #
+
 services:
+  llmfisher:
+    build: .
+    env_file:
+      - .env
+    volumes:
+      - ./config:/app/config
+      - ./probe_cache.json:/app/probe_cache.json
+      # Mount the host dotfiles dir so agent configs written to $DOTFILES
+      # inside the container land on the host (opencode/goose run on host).
+      - ${DOTFILES:-.}:/dotfiles:cached
+    environment:
+      # Point the in-container DOTFILES at the mounted host dir.
+      - DOTFILES=${DOTFILES:+/dotfiles}
+      # Unset = sync every boot. Set to skip if recent enough:
+      #   SYNC_INTERVAL=1w   (every 7 days)
+      #   SYNC_INTERVAL=7d
+      - SYNC_INTERVAL=${SYNC_INTERVAL:-}
+      # Pass flags to the sync command (e.g., "--probe-multimodal --providers gemini")
+      - SYNC_FLAGS=${SYNC_FLAGS:-}
+
   gomodel:
     image: enterpilot/gomodel
     ports:
       - "8080:8080"
     volumes:
-      # Mount the full config directory so gomodel sees the same
-      # `config.yaml` that sync writes. Read-only because gomodel
-      # never needs to modify it.
+      - gomodel_data:/app/data
       - ./config:/app/config:ro
+#    depends_on:
+ #     llmfisher:
+  #      condition: service_completed_successfully
+    restart: unless-stopped
+    environment:
+      - SQLITE_PATH=/app/data/gomodel.db
+      - CONFIGURED_PROVIDER_MODELS_MODE=allowlist
+      # Failover: try each model once, move on after 10 attempts
+      - FAILOVER_RETRY_ON_STATUSES=4xx,5xx
+      - FAILOVER_MAX_ATTEMPTS=10
+
+      # Retries: 1 attempt, 5s backoff, no circuit breaker (failover handles it)
+      - RETRY_MAX_RETRIES=1
+      - RETRY_INITIAL_BACKOFF=5s
+      - CIRCUIT_BREAKER_ENABLED=false
+
+      - MCP_ENABLED=false
+      - LOG_LEVEL=debug
+      - PROVIDER_PROMPT_CACHE_PLANNER_ENABLED=false
     env_file:
       - .env
+
+volumes:
+  gomodel_data:
