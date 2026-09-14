@@ -307,6 +307,14 @@ def build_custom_provider(models: List[str]) -> Dict[str, Any]:
                    for m in models],
         "supports_streaming": True,
         "requires_auth": True,
+        # GoModel is a gateway that can fail over to Groq, which rejects
+        # `reasoning_content` on assistant messages. Default Goose behavior
+        # for OpenAI-engine custom providers is to preserve/replay thinking
+        # via `reasoning_content`, which Groq then 400s ("property
+        # 'reasoning_content' is unsupported"). Disable it for this gateway
+        # so Goose never emits `reasoning_content` (thinking blocks stay in
+        # the local session; they just aren't replayed to the API).
+        "preserves_thinking": False,
     }
 
 
