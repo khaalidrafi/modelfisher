@@ -335,11 +335,12 @@ def _fetch_cloudflare(base_url: str, api_key: str, timeout: int) -> List[Dict]:
         if not mid or mid in seen:
             continue
         seen.add(mid)
-        # Cloudflare exposes task and tags; detect vision models from tags.
+        # Cloudflare exposes task and tags; also detect vision from name.
         tags = [t.lower() for t in (m.get("tags") or [])]
         task_name = (m.get("task", {}) or {}).get("name", "").lower()
         modalities = ["text"]
-        if "image" in tags or "vision" in tags or "image" in task_name:
+        if ("image" in tags or "vision" in tags or "image" in task_name
+                or "vision" in mid.lower()):
             modalities.append("image")
         models.append({
             "id": mid,
