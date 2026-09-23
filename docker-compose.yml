@@ -18,6 +18,7 @@ services:
       # Mount the host dotfiles dir so agent configs written to $DOTFILES
       # inside the container land on the host (opencode/goose run on host).
       - ${DOTFILES:-.}:/dotfiles:cached
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       # Point the in-container DOTFILES at the mounted host dir.
       - DOTFILES=${DOTFILES:+/dotfiles}
@@ -35,21 +36,17 @@ services:
     volumes:
       - gomodel_data:/app/data
       - ./config:/app/config:ro
-#    depends_on:
- #     llmfisher:
-  #      condition: service_completed_successfully
     restart: unless-stopped
     environment:
       - SQLITE_PATH=/app/data/gomodel.db
       - CONFIGURED_PROVIDER_MODELS_MODE=allowlist
       # Failover: try each model once, move on after 10 attempts
       - FAILOVER_RETRY_ON_STATUSES=4xx,5xx
-      - FAILOVER_MAX_ATTEMPTS=10
 
       # Retries: 1 attempt, 5s backoff, no circuit breaker (failover handles it)
       - RETRY_MAX_RETRIES=1
       - RETRY_INITIAL_BACKOFF=5s
-      - CIRCUIT_BREAKER_ENABLED=false
+      - CIRCUIT_BREAKER_SCOPE=model
 
       - MCP_ENABLED=false
       - LOG_LEVEL=debug
