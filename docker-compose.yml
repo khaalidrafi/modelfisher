@@ -48,8 +48,7 @@ services:
       - RETRY_INITIAL_BACKOFF=5s
       - CIRCUIT_BREAKER_SCOPE=model
 
-      - MCP_ENABLED=false
-      - LOG_LEVEL=debug
+      # - LOG_LEVEL=debug
       - PROVIDER_PROMPT_CACHE_PLANNER_ENABLED=false
     env_file:
       - .env
