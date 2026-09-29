@@ -28,7 +28,8 @@ import re
 import requests
 
 from sync_config import BENCHMARKS, VM_BENCHMARK_RANKING, VM_RANKING_DEFAULT, VM_STRATEGY_DEFAULT, VM_FALLBACK_APPEND
-from providers import is_vm_excluded, CLIENT_TIER_SEGMENTS
+from providers import (is_image_model, is_vm_excluded, build_image_vms,
+                       CLIENT_TIER_SEGMENTS, IMAGE_SUFFIX)
 from sync import load_config, save_config, ensure_virtual_models, normalize_model_id, rule, C, reload_after_write
 
 
@@ -74,6 +75,13 @@ def benchmark_match_key(model_id: str) -> str:
 # --------------------------------------------------------------------------- #
 
 def build_target_map(config: dict) -> Dict[str, str]:
+    """What a benchmark may point at: the chat models and chat pools in config.
+
+    A generator is never a matchable target, in either of its two shapes — the
+    declared model itself, or the `-image` pool built around it. Both would reach
+    a benchmark VM, which is a chat pool ranked by a chat benchmark, and the
+    images endpoint has no failover to rank in the first place.
+    """
     target_map = {}
 
     if "providers" in config:
@@ -87,6 +95,10 @@ def build_target_map(config: dict) -> Dict[str, str]:
             if is_vm_excluded(prov_name):
                 continue
             for m in prov_data["models"]:
+                # `declared_image_models` reads the same entries, so asking the
+                # same predicate is what keeps a generator out of both halves.
+                if isinstance(m, dict) and is_image_model(m):
+                    continue
                 mid = m.get("id") if isinstance(m, dict) else m
                 if not mid:
                     continue
@@ -96,6 +108,8 @@ def build_target_map(config: dict) -> Dict[str, str]:
         for vm in config["virtual_models"]:
             if isinstance(vm, dict) and "[cross-provider]" in vm.get("description", ""):
                 source = vm.get("source", "")
+                if source.endswith(IMAGE_SUFFIX):
+                    continue
                 target_map[benchmark_match_key(source)] = source
 
     return target_map
@@ -398,6 +412,15 @@ def _resolve_vm_specs(vm: dict) -> List[str]:
         return []
     if _is_benchmark_vm(source):
         return []
+    # An `-image` pool is never re-ranked, by name and not by call order:
+    # `apply_vm_rankings` would switch its strategy to VM_STRATEGY_DEFAULT
+    # (failover), and the images endpoint documents that it has none — so the
+    # config would describe a route that cannot do what it says. Its targets are
+    # also not comparable: a benchmark scores chat quality, and AA scores no
+    # image model on this account. `build_image_vms` gives the pool its parent's
+    # provider set instead, which is the only claim it can actually keep.
+    if source.endswith(IMAGE_SUFFIX):
+        return []
 
     registry = VM_BENCHMARK_RANKING or {}
     if source in registry:
@@ -408,7 +431,17 @@ def _resolve_vm_specs(vm: dict) -> List[str]:
 
 
 def _is_benchmark_vm(source: str) -> bool:
-    """True if source is itself a benchmark VM (e.g. "aa-coding")."""
+    """True if source is itself a benchmark VM (e.g. "aa-coding").
+
+    An `-image` sibling is NOT one, however much it starts like one:
+    `parse_ranking_spec("aa-intelligence-image")` happily returns
+    ("aa", "intelligence-image"), and reading that as "this is a benchmark pool"
+    let `append_fallback_vms` pour the free **chat** models into a pool whose
+    whole purpose is the images endpoint. The suffix is the owner's mark —
+    `build_image_vms` writes those pools and nothing else may widen them.
+    """
+    if isinstance(source, str) and source.endswith(IMAGE_SUFFIX):
+        return False
     return parse_ranking_spec(source) is not None
 
 
@@ -688,11 +721,17 @@ def main() -> None:
 
     results = run_benchmarks(config, args.config, sources=sources, dry_run=args.dry_run)
 
+    # `sync.py --benchmarks` does the same: this file creates VMs, so the
+    # `-image` siblings have to be rebuilt here too, or running this CLI on its
+    # own would leave the new pools with no image equivalent until the next sync.
+    image_count = build_image_vms(config)
+
     if not args.dry_run and results:
         save_config(config, args.config, header_lines=[
             "GoModel config.yaml",
             f"Last benchmark sync: {datetime.now().isoformat()}",
             f"Benchmark VMs: {', '.join(results.keys())}",
+            f"Image-generation pools: {image_count} model(s)",
             "Auto-managed by benchmarks.py",
         ])
 

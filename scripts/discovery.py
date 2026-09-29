@@ -1100,7 +1100,7 @@ _SLUG = re.compile(r"[^a-z0-9]+")
 # evidence text. Kept as separate fields so the report stays readable.
 _ANCHORED = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
 _BARE_URL = re.compile(r"https?://[A-Za-z0-9._~%/+\-]+")
-_SIGNUP_HINT = re.compile(r"console|signup|sign-up|register|dashboard|api-?key|"
+_SIGNUP_HINT = re.compile(r"console|signup|sign-up|register|dashboard|api-?key|claim|"
                           r"billing|pricing|plan|docs|getting-started|quickstart|free",
                           re.I)
 _OFFER_HINT = re.compile(r"free|limited|promo|expir|until|offer|\bper (?:day|month|week|"
@@ -1292,7 +1292,7 @@ def apply_steps(cand: Dict[str, Any]) -> List[str]:
                 else f"before {cand['expires']} (that day is the window counted from the day "
                      f"it was found)")
         claim = f"create a free account {when} — the offer ends."
-    steps = [f"Open the provider's signup or key page (listed under 'Where to sign up') and "
+    steps = [f"Open the provider's signup or key page (listed under 'Claim it') and "
              f"{claim}",
              f"Export the key: export {key}=<your key> (add it to your .env or shell profile).",
              f"Add it to sync_config.py PROVIDERS as "
@@ -2199,11 +2199,13 @@ def confirm_official(cands: List[Dict[str, Any]], args: Any,
         pages = official_pages(cand, cfg)
         note = "no official page to read" if not pages else \
             "no official page could be read (static GET only; a JavaScript site reads as empty)"
+        opened = None
         for url in pages:
             if tried >= budget:
                 note = "not checked: pass budget spent"
                 break
             tried += 1
+            opened = opened or url
             text = official_page(url, guessed=url not in named, driver=driver,
                                  timeout=timeout)
             if len(text or "") < MIN_PAGE_CHARS:
@@ -2214,7 +2216,10 @@ def confirm_official(cands: List[Dict[str, Any]], args: Any,
         if note:
             # A lead the tier could not read is still a lead: it keeps its place in the
             # report with what happened, and its `confirmed` stays None — never False.
-            cand["official"] = {"confirmed": None, "url": None, "note": note}
+            # `tried` is the page a person can open in a real browser, where a
+            # JavaScript site is not empty, so the report hands it out rather than
+            # throwing away the one thing this tier learned about the vendor's site.
+            cand["official"] = {"confirmed": None, "url": None, "tried": opened, "note": note}
     if tried:
         print(f"    {C_DIM}official sites: {tried} page(s) opened, {len(read)} read "
               f"(budget {budget} per pass){C_RESET}")
@@ -2483,16 +2488,93 @@ def _org_cell(value: Any) -> str:
 
 
 def org_report_path() -> Path:
-    return report_path().with_suffix(".org")
+    """The human-readable pass report, at the project root.
+
+    Deliberately not under config/: this file is a to-do list to open and work
+    through, not input to anything, and `config/` holds what the gateway and the
+    sync read. It is rewritten by every --discover pass, so .gitignore keeps it out
+    of the tree.
+    """
+    return Path(__file__).resolve().parent.parent / "discovery_report.org"
+
+
+def _claim_lines(cand: Dict[str, Any]) -> List[str]:
+    """Where a person signs up, as the first bullets of the entry.
+
+    Nothing else in the lead works until someone has a key, so the links come
+    before the configuration rather than buried under it.
+    """
+    links = cand.get("signup_links") or []
+    if links:
+        first, *rest = links
+        return ([f"  - Claim it: [[{first['url']}][{first['label']}]]"] +
+                [f"    - [[{l['url']}][{l['label']}]]" for l in rest])
+    # A table row that carries only a base URL names no signup page. The vendor's
+    # registered domain is the one thing derivable without inventing anything: it is
+    # the endpoint host with its service subdomains dropped, same as the official
+    # tier's guesses — so a lead from a bare URL is still actionable. A private host
+    # is not a vendor's site, and is refused by the same predicate the fetches use.
+    endpoint = cand.get("base_url", "")
+    site = marketing_site(endpoint) if _public_host(endpoint) else ""
+    if site:
+        return [f"  - Claim it: [[https://{site}/][{site}]] — the listing named no link, so "
+                f"this is the vendor's own domain, taken from the endpoint host"]
+    return ["  - Claim it: the page named no link, and the endpoint host names no domain "
+            "to start from"]
+
+
+def _offer_details(cand: Dict[str, Any]) -> tuple:
+    """(url, label, how) — the page that spells the offer out, and how this pass found it.
+
+    Ranked by who actually read it: the vendor's own page when --discover-official
+    reached one, else the page that tier opened and could not read (a real browser
+    sees what a static GET does not), else the page the agent tier hopped to, else
+    the listing the lead was found on. The last case says so plainly, because a
+    directory row is weaker evidence than the vendor's own pricing page and a reader
+    should know which of the two they are about to open.
+    """
+    official = cand.get("official") or {}
+    if official.get("url"):
+        checked = f", checked {official['checked_on']}" if official.get("checked_on") else ""
+        return (official["url"], official.get("site") or host_of(official["url"]),
+                f"{_official_line(cand)}{checked}")
+    # A vendor page this tier opened but could not read, or could not reach at all,
+    # is an absence of proof: name the page and the reason rather than let the
+    # fallback line imply the check passed.
+    unverified = _official_line(cand) if official else ""
+    opened = official.get("tried")
+    read = (cand.get("agent") or {}).get("read")
+    url = opened or read or cand.get("source_site") or ""
+    how = ("the vendor's own page, which this pass opened" if opened else
+           "read one hop away by the agent tier" if read else
+           "the listing this lead was found on (no official-site check this pass)")
+    return (url, host_of(url), "; ".join(p for p in (how, unverified) if p))
+
+
+def _offer_details_lines(cand: Dict[str, Any]) -> List[str]:
+    """The details line, plus the vendor's own words when a vendor page was read."""
+    url, label, how = _offer_details(cand)
+    lines = [f"  - Offer details: [[{url}][{label}]] — {how}"]
+    official = cand.get("official") or {}
+    if not official.get("url"):
+        return lines
+    if official.get("quote"):
+        lines += ["    #+BEGIN_QUOTE", f"    {official['quote']}", "    #+END_QUOTE"]
+    if official.get("free_chat_now") is not None:
+        lines.append(f"    There Jev read: free {_fmt(official.get('free_chat_now'))}, "
+                     f"needs payment {_fmt(official.get('needs_payment'))}, "
+                     f"durability {_fmt(official.get('durability'))}")
+    return lines
 
 
 def write_org_report(path: Path, report: Dict[str, Any]) -> None:
     """The pass as an Org to-do list, one TODO per lead.
 
-    Finding a free tier is the machine's job; claiming it is a person's. So this
-    file leads with where to sign up and what to export, and keeps Jev's
-    probabilities as the footnote they are. `config/discovery_report.json` stays
-    the machine-readable copy of the same data.
+    Finding a free tier is the machine's job; claiming it is a person's. So each
+    entry leads with its `Claim it:` and `Offer details:` links and keeps Jev's
+    probabilities as the footnote they are. The file sits at the project root
+    (see org_report_path); `config/discovery_report.json` stays the
+    machine-readable copy of the same data.
     """
     cands = report.get("candidates", [])
     applied = set(report.get("applied", []))
@@ -2524,8 +2606,12 @@ def write_org_report(path: Path, report: Dict[str, Any]) -> None:
                          "at the end names the bar each fell under.")
     for cand in cands:
         name = cand["provider"]
-        lines += ["", f"* TODO {name} — {cand['base_url']}",
-                  f"  - Endpoint: ={cand['base_url']}=",
+        # The two links a person needs come first: where to claim the key, and which
+        # page states the offer. Everything below is context for that decision.
+        lines += ["", f"* TODO {name} — {cand['base_url']}"]
+        lines += _claim_lines(cand)
+        lines += _offer_details_lines(cand)
+        lines += [f"  - Endpoint: ={cand['base_url']}=",
                   f"  - Key variable: ={cand.get('key_env', '')}=",
                   f"  - Found in: [[{cand['source_site']}][{cand['source_site']}]] "
                   f"under \"{cand['source_heading']}\" ({cand['discovered_on']})"]
@@ -2542,19 +2628,6 @@ def write_org_report(path: Path, report: Dict[str, Any]) -> None:
                          f"before any key ({cand.get('note', '')})")
         elif cand.get("note"):
             lines.append(f"  - Unverified: {cand['note']}")
-        if cand.get("official") is not None:
-            official = cand["official"]
-            where = official.get("url")
-            lines.append(f"  - Official site: [[{where}][{official.get('site')}]]" if where
-                         else "  - Official site: not read")
-            lines.append(f"    The vendor's own page, checked {official.get('checked_on', '')}: "
-                         f"{_official_line(cand)}.")
-            if official.get("quote"):
-                lines += ["    #+BEGIN_QUOTE", f"    {official['quote']}", "    #+END_QUOTE"]
-            if official.get("free_chat_now") is not None:
-                lines.append(f"    There Jev read: free {_fmt(official.get('free_chat_now'))}, "
-                             f"needs payment {_fmt(official.get('needs_payment'))}, "
-                             f"durability {_fmt(official.get('durability'))}")
         if name in applied:
             lines.append("  - Registered: already written into config/discovered_providers.json"
                          " — a sync will probe it as soon as the key exists")
@@ -2567,13 +2640,6 @@ def write_org_report(path: Path, report: Dict[str, Any]) -> None:
                       f"  {cand['offer']}", "  #+END_QUOTE"]
         if cand.get("models"):
             lines.append(f"  - Models named: {', '.join(cand['models'])}")
-        links = cand.get("signup_links") or []
-        if links:
-            lines.append("  - Where to sign up:")
-            lines += [f"    - [[{l['url']}][{l['label']}]]" for l in links]
-        else:
-            lines.append("  - Where to sign up: the page named no link; search its "
-                         "source for this provider's own site")
         lines += ["", "  Steps:"] + [f"  {i}. {step}"
                                      for i, step in enumerate(apply_steps(cand), 1)]
         judgment = cand.get("judgment", {})

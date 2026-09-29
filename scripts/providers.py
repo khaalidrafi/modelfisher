@@ -118,10 +118,19 @@ def model_config_entry(m: Dict[str, Any]) -> Dict[str, Any]:
     the user declares one, because that is GoModel's second-strongest metadata
     layer — `metadata.modes` is what makes a media model show up as an
     image_generation model instead of a chat model on /v1/models.
+
+    A detected generator gets that same mode stamped, since a model caught from
+    a listing has no declared block to carry it and the dashboard (and
+    `is_image_model` on the next read of config.yaml) would otherwise see chat.
     """
     out: Dict[str, Any] = {"id": m["id"], "description": m.get("description", "")}
     if isinstance(m.get("metadata"), dict):
         out["metadata"] = dict(m["metadata"])
+    if is_image_model(m):
+        out.setdefault("metadata", {})
+        modes = out["metadata"].setdefault("modes", [])
+        if IMAGE_MODE not in modes:
+            modes.append(IMAGE_MODE)
     return out
 
 
@@ -357,6 +366,42 @@ def fetch_models(provider_name: str, gomodel_type: str, base_url: str,
     return _fetch_openai_compat(gomodel_type, base_url, api_key, timeout)
 
 
+def _listed_modalities(item: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """(input, output) modalities for one OpenAI-shaped `/models` item.
+
+    Groq puts them top-level, OpenRouter nests them under "architecture", b.ai
+    declares capability as an endpoint list, and most proxies say nothing — in
+    which case the name is the only evidence, for the output side as for the
+    input one.
+    """
+    arch = item.get("architecture") or {}
+    inputs = item.get("input_modalities") or arch.get("input_modalities") or []
+    outputs = item.get("output_modalities") or arch.get("output_modalities") or []
+
+    if not inputs:
+        # Heuristic for providers that don't expose input_modalities: a model
+        # that talks about pictures in its id or blurb takes them.
+        inputs = ["text"]
+        desc = (item.get("description") or item.get("blurb")
+                or item.get("label") or "").lower()
+        mid_lower = str(item.get("id", "")).lower()
+        if ("image" in mid_lower or "vision" in mid_lower or "vl" in mid_lower
+                or "multimodal" in desc or "image" in desc or "vision" in desc):
+            inputs.append("image")
+    if not outputs:
+        # Only when the item carried no capability field at all: an endpoint
+        # list that names no image endpoint is still an answer ("text"), and
+        # guessing past it would put a chat model in the image pool.
+        endpoints = item.get("supported_endpoint_types") or []
+        if IMAGE_ENDPOINT_TYPE in endpoints:
+            outputs = ["image"]
+        else:
+            outputs = ["text"]
+            if not endpoints and name_says_image_generation(item.get("id", "")):
+                outputs.append("image")
+    return list(inputs), list(outputs)
+
+
 def _fetch_openai_compat(gomodel_type: str, base_url: str, api_key: str,
                          timeout: int) -> List[Dict]:
     url = _url(base_url, "models")
@@ -381,30 +426,14 @@ def _fetch_openai_compat(gomodel_type: str, base_url: str, api_key: str,
         if not mid or str(mid) in seen:
             continue
         seen.add(str(mid))
-        # Capture input_modalities for multimodal detection.
-        # Groq uses top-level "input_modalities", OpenRouter uses
-        # "architecture"."input_modalities".
-        modalities = []
-        if isinstance(item, dict):
-            modalities = item.get("input_modalities", [])
-            if not modalities:
-                arch = item.get("architecture", {})
-                if isinstance(arch, dict):
-                    modalities = arch.get("input_modalities", [])
-            # Heuristic for providers that don't expose input_modalities field
-            if not modalities:
-                modalities = ["text"]
-                desc = (item.get("description") or item.get("blurb") or item.get("label") or "").lower()
-                mid_lower = str(mid).lower()
-                if ("image" in mid_lower or "vision" in mid_lower or "vl" in mid_lower
-                        or "multimodal" in desc or "image" in desc or "vision" in desc):
-                    modalities.append("image")
+        fields = _listed_modalities(item) if isinstance(item, dict) else (["text"], ["text"])
         models.append({
             "id": str(mid),
             "description": (item.get("description") or item.get("blurb") or item.get("label") or "") if isinstance(item, dict) else "",
             # Capture pricing metadata for OpenRouter filtering
             "pricing": item.get("pricing", {}) if isinstance(item, dict) else {},
-            "input_modalities": modalities,
+            "input_modalities": fields[0],
+            "output_modalities": fields[1],
         })
     return sorted(models, key=lambda m: m["id"])
 
@@ -419,18 +448,22 @@ def _fetch_gemini(base_url: str, api_key: str, timeout: int) -> List[Dict]:
     for m in r.json().get("models", []):
         mid = m.get("name", "").replace("models/", "")
         if mid:
-            # Gemini doesn't expose input_modalities in /models, so we
-            # infer from the model name and description.
+            # Gemini exposes no modality field in /models (measured), so both
+            # directions come from the name and description. `predict` is not
+            # proof of an image model either: that one method serves Imagen,
+            # Veo and TTS alike, so only the family name tells them apart.
             desc = (m.get("description", "") or m.get("displayName", "")).lower()
             name_lower = mid.lower()
-            modalities = ["text"]
+            inputs = ["text"]
             if ("image" in name_lower or "vision" in name_lower
                     or "multimodal" in desc or "image" in desc or "vision" in desc):
-                modalities.append("image")
+                inputs.append("image")
             models.append({
                 "id": mid,
                 "description": m.get("description", "") or m.get("displayName", ""),
-                "input_modalities": modalities,
+                "input_modalities": inputs,
+                "output_modalities": (["text", "image"]
+                                      if name_says_image_generation(mid) else ["text"]),
             })
     return sorted(models, key=lambda m: m["id"])
 
@@ -480,22 +513,107 @@ def _fetch_cloudflare(base_url: str, api_key: str, timeout: int) -> List[Dict]:
         seen.add(mid)
         # Cloudflare exposes task and tags; also detect vision from name.
         tags = [t.lower() for t in (m.get("tags") or [])]
+        # The task names a DIRECTION, and the right-hand side is the whole
+        # question: "Text-to-Image" emits pictures (a generator), while
+        # "Image-to-Text" only accepts them (a vision chat model) — and both
+        # carry the "image" tag, so a substring test cannot tell them apart.
         task_name = (m.get("task", {}) or {}).get("name", "").lower()
         properties = m.get("properties", [])
         has_vision_prop = any(
             isinstance(p, dict) and p.get("property_id") == "vision" and str(p.get("value")).lower() == "true"
             for p in properties
         )
-        modalities = ["text"]
+        inputs = ["text"]
         if ("image" in tags or "vision" in tags or "image" in task_name
                 or "vision" in mid.lower() or has_vision_prop):
-            modalities.append("image")
+            inputs.append("image")
+        if task_name:
+            outputs = (["text", "image"] if "to-image" in task_name else ["text"])
+        else:
+            outputs = (["text", "image"]
+                       if name_says_image_generation(mid) else ["text"])
         models.append({
             "id": mid,
             "description": m.get("description", ""),
-            "input_modalities": modalities,
+            "input_modalities": inputs,
+            "output_modalities": outputs,
         })
     return sorted(models, key=lambda m: m["id"])
+
+
+# --------------------------------------------------------------------------- #
+# Image-generation models
+# --------------------------------------------------------------------------- #
+# A listing says what a model EMITS as well as what it takes, and only the
+# output side makes it a generator: a vision chat model accepts images and
+# answers in text, so a plain substring test on "image" catches both and files
+# a captioner under the picture drawers.
+#
+# GoModel serves generators on POST /v1/images/generations (docs,
+# advanced/images-api) and does NOT gate routing on a model's mode — "modes and
+# categories drive dashboard grouping only, routing never blocks on them" — so
+# keeping them off /v1/chat/completions is this tool's job, not the gateway's.
+
+# The mode string GoModel's metadata layer reads, written into config.yaml so
+# /v1/models and the dashboard present the model as an image model.
+IMAGE_MODE = "image_generation"
+
+# OpenAI's own name for the endpoint that generates: some hosts (b.ai) declare
+# capability as an endpoint list instead of modalities.
+IMAGE_ENDPOINT_TYPE = "image-generation"
+
+# Generators named after their family rather than after what they do.
+IMAGE_FAMILY_TOKENS = (
+    "imagen", "image-generation", "imagegen", "dall-e", "flux", "stable-diffusion",
+    "seedream", "cogview", "midjourney", "ideogram", "grok-imagine", "nano-banana",
+    "hy-image",
+)
+
+# Words that version an image name without changing what it is, so
+# `google/gemini-3-pro-image-preview` is still a generator.
+IMAGE_QUALIFIER_RE = re.compile(r"^(?:preview|latest|exp|beta|[0-9][0-9a-z.]*)$")
+
+# Image words that stand as their own token in a model id.
+IMAGE_NAME_TOKENS = {"image", "img", "imagen", "imagegen"}
+
+
+def name_says_image_generation(model_id: str) -> bool:
+    """Last resort for a listing that reports no capability field at all.
+
+    Only ever consulted when the provider said nothing: a model that states its
+    output modalities is judged by those, so this can never overrule the vendor
+    — it just catches `imagen-3.0-generate-002`, which Gemini's native API
+    lists with no modality field whatsoever.
+    """
+    lower = str(model_id).lower()
+    if any(token in lower for token in IMAGE_FAMILY_TOKENS):
+        return True
+    # The author prefix says who shipped it, not what it does.
+    tail = lower.split("/")[-1].split(":")[0]
+    tokens = [t for t in re.split(r"[-_.]", tail) if t]
+    for index, token in enumerate(tokens):
+        if token in IMAGE_NAME_TOKENS:
+            # A trailing family word ("…-image") or a version after it
+            # ("gpt-image-2"); anything else ("image-captioner") is a chat
+            # model that merely talks about pictures.
+            if all(IMAGE_QUALIFIER_RE.match(t) for t in tokens[index + 1:]):
+                return True
+    return False
+
+
+def is_image_model(model: Dict[str, Any]) -> bool:
+    """True when the model generates images, so it must not join a chat pool.
+
+    Evidence, in order: a declared mode — `sync_config.py` is the one file a
+    user edits, so their word wins for a hardcoded model — then the
+    `output_modalities` every fetcher normalizes. A dict carrying neither was
+    never fetched, and gets answered `False`: the safe mistake is losing a
+    draw, not billing an account.
+    """
+    modes = (model.get("metadata") or {}).get("modes") or []
+    if IMAGE_MODE in modes:
+        return True
+    return "image" in (model.get("output_modalities") or [])
 
 
 # --------------------------------------------------------------------------- #
@@ -558,7 +676,64 @@ CLOUDFLARE_EXCLUDE = [
 ]
 
 
+def openrouter_image_is_free(model: Dict[str, Any]) -> bool:
+    """True only when OpenRouter states every price of this model as zero.
+
+    Its chat free test (`:free`, or prompt and completion both zero) says
+    nothing about a picture: a draw is billed under `image` / `image_output`,
+    and the live listing prices every image model there (measured:
+    `image_output` 0.00006). So an image model needs the *whole* price block at
+    zero — and a listing that states no price at all is not evidence of free
+    for an endpoint OpenRouter bills per image. A "-1" is a price OpenRouter
+    does not publish, which counts as a price.
+    """
+    pricing = model.get("pricing") or {}
+    if not pricing:
+        return False
+    for value in pricing.values():
+        try:
+            if float(value) != 0.0:
+                return False
+        except (ValueError, TypeError):
+            return False
+    return True
+
+
+def filter_image_models(provider_name: str, models: List[Dict]) -> List[Dict]:
+    """The generator half of a listing — the counterpart of `filter_chat`.
+
+    Nothing here re-decides whether a model draws: `is_image_model` already did
+    that from the provider's own words. This only asks the money question, and
+    only for the one provider that publishes per-model prices for it.
+    """
+    kept = [m for m in models if is_image_model(m)]
+    if provider_name == "openrouter":
+        kept = [m for m in kept if openrouter_image_is_free(m)]
+    return kept
+
+
+def split_models(provider_name: str,
+                 models: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
+    """Cut one listing into (chat candidates, image models).
+
+    Every flow makes this one call, so a generator can never reach the chat
+    probe or a chat pool from one flow and not another — the two lists cannot
+    overlap, because `filter_chat` is the one gate that drops whatever
+    `filter_image_models` keeps.
+    """
+    images = filter_image_models(provider_name, models)
+    chat = filter_chat(provider_name, models)
+    return chat, images
+
+
 def filter_chat(provider_name: str, models: List[Dict]) -> List[Dict]:
+    # A model that EMITS images is not a chat model: /v1/chat/completions would
+    # forward it and the provider would answer an error (or a picture no client
+    # asked for). GoModel does not gate this for us — its docs are explicit that
+    # routing never blocks on a model's mode — so the gate is here, in the one
+    # filter every flow passes through.
+    models = [m for m in models if not is_image_model(m)]
+
     if provider_name == "gemini":
         return [m for m in models
                 if not any(k in m["id"].lower() for k in GEMINI_EXCLUDE)]
@@ -1129,9 +1304,16 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             desc = m.get("description", "").lower()
             if "harness" in desc or "harness" in m["id"].lower():
                 harness_set.add((name, m["id"]))
-        # Build list of models for regular VMs, excluding harnesses
+        # Build list of models for regular VMs, excluding harnesses and
+        # anything that emits images: a hardcoded list is the user's own words,
+        # so a declared `modes: [image_generation]` is the signal, and such a
+        # model belongs to an `-image` VM instead.
         regular_models = [m for m in working_models if (name, m["id"]) not in harness_set]
-        vm_models = list(regular_models)
+        vm_models = [m for m in regular_models if not is_image_model(m)]
+        caught_images = [m for m in working_models if is_image_model(m)]
+        if caught_images and not media:
+            print(f"  🖼  {len(caught_images)} image model(s) declared — kept out "
+                  f"of chat pools, pooled under an `-image` virtual model")
 
         config_models = list(working_models)
         entry: Dict[str, Any] = {
@@ -1210,17 +1392,25 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         # OpenRouter: free models are authoritative from listing metadata
         # (`:free` suffix or zero pricing).  filter_chat does the real work.
         # opencode: every `-free` model works only inside OpenCode.
+        # Either way the listing is cut in one place, so a generator is declared
+        # for the images endpoint and never reaches a chat pool.
         no_probe_filter = get_no_probe_filter(name)
+        chat_models, image_models = split_models(name, all_models)
         if name == "openrouter":
-            working_models = filter_chat(name, all_models)
+            working_models = chat_models
         else:
-            working_models = [m for m in all_models if no_probe_filter(m["id"])]
-        skipped = len(all_models) - len(working_models)
+            working_models = [m for m in chat_models if no_probe_filter(m["id"])]
+        skipped = len(all_models) - len(working_models) - len(image_models)
         if skipped:
             print(f"  Skipped {skipped} non-chat / non-free model(s)")
         print(f"  Found {len(all_models)} total models, {len(working_models)} after filter")
         for m in working_models:
             print(f"    - {m['id']}")
+        if image_models:
+            print(f"  🖼  {len(image_models)} image model(s) — declared for "
+                  f"/v1/images/generations, kept out of chat, not probed")
+            for m in image_models:
+                print(f"    - {m['id']}")
 
         # This branch never probes, so a harness-only model can only be seen in
         # the listing metadata (see is_harness_model). OpenRouter hides the
@@ -1241,7 +1431,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
         # OpenRouter: inject its free-models router into provider config only
         # (not into virtual models).
-        config_models = list(working_models)
+        config_models = list(working_models) + list(image_models)
         if name == "openrouter":
             if not any(m["id"] == "openrouter/free" for m in config_models):
                 config_models.append({
@@ -1252,8 +1442,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         entry: Dict[str, Any] = {
             "type": gomodel_type,
             "api_key": f"${{{key_env}}}",
-            "models": [{"id": m["id"], "description": m.get("description", "")}
-                        for m in config_models],
+            "models": [model_config_entry(m) for m in config_models],
         }
         if write_url:
             entry["base_url"] = raw_probe_url
@@ -1367,11 +1556,19 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         
     print(f"  Found {len(all_models)} total models")
 
-    # 2. Filter
-    chat_models = filter_chat(name, all_models)
-    skipped = len(all_models) - len(chat_models)
+    # 2. Filter — one cut, so a generator is never handed to the chat probe.
+    chat_models, image_models = split_models(name, all_models)
+    skipped = len(all_models) - len(chat_models) - len(image_models)
     if skipped:
         print(f"  Skipped {skipped} non-chat model(s)")
+    if image_models:
+        # Not probed: the only probe for a generator is a real draw, which costs
+        # the picture instead of testing the key. They are declared from the
+        # listing and pooled by build_image_vms().
+        print(f"  🖼  {len(image_models)} image model(s) — declared for "
+              f"/v1/images/generations, kept out of chat, not probed")
+        for m in image_models:
+            print(f"    - {m['id']}")
 
     # 3. Cache filter
     to_probe, cached_skipped = [], 0
@@ -1478,8 +1675,9 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
     # Don't write provider entries that found nothing usable.
     # But purge any stale entry/VM targets left from a previous run so the
-    # gateway never serves models that no longer respond.
-    if not working_models:
+    # gateway never serves models that no longer respond. An image model counts
+    # as usable even though it was never probed.
+    if not working_models and not image_models:
         providers = ensure_providers(config)
         if name in providers:
             del providers[name]
@@ -1493,9 +1691,12 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
     providers = ensure_providers(config)
     vms = ensure_virtual_models(config)
 
-    # Separate models for provider config vs virtual models
-    provider_models = list(working_models)
-    
+    # Provider config holds every model this run caught, chat and image alike:
+    # GoModel's allowlist checks the `model` field of an image request too, so a
+    # generator it was never told about cannot be drawn. Virtual models get the
+    # chat half only — see build_image_vms for the `-image` pools.
+    provider_models = list(working_models) + list(image_models)
+
     # Inject OpenRouter free router (only in provider config, not in VMs)
     if name == "openrouter":
         if not any(m["id"] == "openrouter/free" for m in provider_models):
@@ -1504,13 +1705,14 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
                 "description": "OpenRouter free models router"
             })
 
-    # Exclude special routers from virtual models
-    vm_models = [m for m in provider_models if m["id"] != "openrouter/free"]
+    # Virtual models take the chat half: a generator belongs to an `-image` VM
+    # (and to /v1/images/generations), never to a round-robin over chat.
+    vm_models = list(working_models)
 
     entry: Dict[str, Any] = {
         "type": gomodel_type,
         "api_key": f"${{{key_env}}}",
-        "models": [{"id": m["id"], "description": m.get("description", "")} for m in provider_models],
+        "models": [model_config_entry(m) for m in provider_models],
     }
 
     # Write the UNEXPANDED URL to config.yaml so it remains portable and 
@@ -1520,30 +1722,40 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
     providers[name] = entry
 
-    # "free" VM
-    free_vm = get_or_create_vm(vms, "free", "All free chat models from all providers")
-    update_provider_targets_in_vm(free_vm, f"{name}/",
-                                  [{"model": f"{name}/{m['id']}"} for m in vm_models])
+    if working_models:
+        # "free" VM
+        free_vm = get_or_create_vm(vms, "free", "All free chat models from all providers")
+        update_provider_targets_in_vm(free_vm, f"{name}/",
+                                      [{"model": f"{name}/{m['id']}"} for m in vm_models])
 
-    # "<provider>" VM
-    prov_vm = get_or_create_vm(vms, name, f"All working {name} models")
-    prov_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in vm_models]
-    prov_vm["strategy"] = "round_robin"
+        # "<provider>" VM
+        prov_vm = get_or_create_vm(vms, name, f"All working {name} models")
+        prov_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in vm_models]
+        prov_vm["strategy"] = "round_robin"
 
-    # OpenRouter stealth (cloaked) releases — separate VM for discovery
-    if name == "openrouter":
-        stealth_models = [m for m in vm_models if is_openrouter_stealth(m["id"])]
-        if stealth_models:
-            stealth_vm = get_or_create_vm(vms, "openrouter-stealth",
-                                          "OpenRouter stealth (cloaked experiment) models")
-            stealth_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in stealth_models]
-            stealth_vm["strategy"] = "round_robin"
-        else:
-            # No stealth models right now — drop the VM (in place: `vms` is
-            # the same list object as config["virtual_models"])
-            vms[:] = [vm for vm in vms
-                      if not (isinstance(vm, dict)
-                              and vm.get("source") == "openrouter-stealth")]
+        # OpenRouter stealth (cloaked) releases — separate VM for discovery
+        if name == "openrouter":
+            stealth_models = [m for m in vm_models if is_openrouter_stealth(m["id"])]
+            if stealth_models:
+                stealth_vm = get_or_create_vm(vms, "openrouter-stealth",
+                                              "OpenRouter stealth (cloaked experiment) models")
+                stealth_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in stealth_models]
+                stealth_vm["strategy"] = "round_robin"
+            else:
+                # No stealth models right now — drop the VM (in place: `vms` is
+                # the same list object as config["virtual_models"])
+                vms[:] = [vm for vm in vms
+                          if not (isinstance(vm, dict)
+                                  and vm.get("source") == "openrouter-stealth")]
+    else:
+        # A provider that only draws (every model it lists emits images): it is
+        # declared for the images endpoint, so it gets no chat VM — and the ones
+        # an earlier run made must not keep pointing at it.
+        vms[:] = [vm for vm in vms
+                  if not (isinstance(vm, dict) and vm.get("source") == name)]
+        for vm in vms:
+            if isinstance(vm, dict) and vm.get("source") == "free":
+                update_provider_targets_in_vm(vm, f"{name}/", [])
 
     # Clean up per-model VMs (e.g. "openrouter/<model>" legacy entries)
     config["virtual_models"] = remove_vms_by_prefix(vms, f"{name}/")
@@ -1692,6 +1904,11 @@ def build_cross_provider_vms(config: dict) -> int:
             mid = m.get("id") if isinstance(m, dict) else m
             if not mid:
                 continue
+            if isinstance(m, dict) and is_image_model(m):
+                # A generator belongs to `<family>-image`, built by
+                # build_image_vms: naming it in a pool after its own id would
+                # put it back on the chat route the family name implies.
+                continue
             norm = normalize_model_id(str(mid))
             if norm:
                 targets_by_norm[norm].append({
@@ -1829,6 +2046,190 @@ def build_multimodal_vm(config: dict, multimodal_models: List[Tuple[str, str]]) 
         "targets": targets,
     })
     return len(targets)
+
+
+# --------------------------------------------------------------------------- #
+# Image-generation pools
+# --------------------------------------------------------------------------- #
+# The `-image` virtual models, and the one rule they exist to hold: a model that
+# emits pictures is never a target of a pool whose name does not say so.
+# GoModel will not enforce it — its docs are explicit that modes drive dashboard
+# grouping only and "routing never blocks on them", so /v1/chat/completions
+# forwards an image model and the provider answers an error.
+
+# Every `-image` pool is round_robin: the images endpoint has no failover (docs,
+# advanced/images-api), so naming a strategy of `failover` would promise a retry
+# that never happens, while spreading the draws across providers at least helps.
+IMAGE_SUFFIX = "-image"
+
+# The aggregate chat pool, named here rather than repeated as a string.
+FREE_VM_SOURCE = "free"
+
+
+def declared_image_models(config: dict) -> Dict[str, List[str]]:
+    """{provider: [model id]} for every generator config.yaml declares.
+
+    Read from the written file and not from the sync's in-memory lists, exactly
+    like `build_cross_provider_vms`: a model is a generator because its own
+    declared entry says so, which keeps this true for a provider a run skipped
+    (a cached failure, `--providers groq`) as for one it just fetched.
+    """
+    out: Dict[str, List[str]] = {}
+    for name, data in (config.get("providers") or {}).items():
+        if not isinstance(data, dict):
+            continue
+        models = [str(m["id"]) for m in (data.get("models") or [])
+                  if isinstance(m, dict) and m.get("id") and is_image_model(m)]
+        if models:
+            out[name] = models
+    return out
+
+
+def poolable_image_models(config: dict) -> Dict[str, List[str]]:
+    """Declared generators of the providers the images endpoint can actually serve.
+
+    The one filter both callers need: `build_image_vms` pools them, and
+    `images.py` lists them as the targets a person can type. A provider GoModel
+    cannot reach with an image request is absent here and so absent everywhere —
+    `is_vm_excluded` names both shapes, a client-only provider (opencode) and a
+    passthrough-only media one (gmi-image), the latter because its `base_url` is
+    its own job queue rather than an OpenAI-shaped API.
+    """
+    return {name: models for name, models in declared_image_models(config).items()
+            if not is_vm_excluded(name)}
+
+
+def _vm_target_models(vm: dict) -> List[str]:
+    return [str(t.get("model", "")) if isinstance(t, dict) else str(t)
+            for t in (vm.get("targets") or [])]
+
+
+def _pool_image_members(vm: dict, images: Dict[str, List[str]]) -> List[str]:
+    """The generators of the providers this pool already draws from."""
+    providers: List[str] = []
+    for model in _vm_target_models(vm):
+        provider = model.split("/", 1)[0]
+        if provider in images and provider not in providers:
+            providers.append(provider)
+    return [f"{provider}/{mid}" for provider in providers for mid in images[provider]]
+
+
+def build_image_vms(config: dict) -> int:
+    """Give every pool its `-image` sibling; nothing else may hold a generator.
+
+    One rule, applied once the VM list is complete (so the benchmark and
+    multimodal pools are in it): a VM named X gets a VM named `X-image` holding
+    the generators of the providers X draws from. Pools named after a model
+    family — the cross-provider ones — are the exception, and are rebuilt from
+    the families that *two or more* providers serve as generators: copying a
+    chat family's provider set onto an image pool would name flux
+    `gpt-oss-120b-image`, which says something false.
+
+    A pool with no generators gets no sibling, and a sibling a previous run made
+    is removed once its generators are gone: an empty virtual model is routing
+    noise. Returns the number of pooled image models.
+    """
+    images = poolable_image_models(config)
+    vms = ensure_virtual_models(config)
+
+    # Parents first, as a snapshot: a sibling must never become a parent. A pool
+    # named after a provider ("gmi-image") is a parent even though the name ends
+    # in the suffix, so `images` decides that case, not the string.
+    parents = [str(vm.get("source")) for vm in vms
+               if isinstance(vm, dict) and vm.get("source")
+               and (not str(vm["source"]).endswith(IMAGE_SUFFIX)
+                    or str(vm["source"]) in images)]
+
+    wanted: Set[str] = set()
+    pooled: Set[str] = set()
+
+    def pool(name: str, members: List[str], description: str) -> None:
+        if not members:
+            return
+        vm = get_or_create_vm(vms, name, description)
+        vm["targets"] = [{"model": m} for m in members]
+        vm["strategy"] = "round_robin"
+        wanted.add(name)
+        pooled.update(members)
+
+    # 1. The aggregate: everything free this tool caught that draws. Made
+    #    unconditionally, so a provider with generators but no working chat
+    #    model — whose own VM therefore does not exist — is still reachable.
+    everything = [f"{name}/{mid}" for name in sorted(images) for mid in images[name]]
+    pool("free" + IMAGE_SUFFIX, everything,
+         "All image-generation models from all providers")
+
+    for name in sorted(images):
+        pool(name + IMAGE_SUFFIX, [f"{name}/{mid}" for mid in images[name]],
+             f"All image-generation models of {name}")
+
+    # 2. Every other pool, by its provider set.
+    for source in parents:
+        if source in images or source == FREE_VM_SOURCE:
+            continue          # handled above, by the provider's own listing
+        vm = next(v for v in vms if isinstance(v, dict) and str(v.get("source")) == source)
+        if CROSS_MARKER in str(vm.get("description", "")):
+            continue          # a family name, judged by family below
+        pool(source + IMAGE_SUFFIX, _pool_image_members(vm, images),
+             f"{source} — image-generation models")
+
+    # 3. Cross-provider generators: a family two or more providers serve as a
+    #    picture-maker, matching the ids the way build_cross_provider_vms does.
+    by_family: Dict[str, List[str]] = defaultdict(list)
+    for name in sorted(images):
+        for mid in images[name]:
+            norm = normalize_model_id(mid)
+            if norm:
+                by_family[norm].append(f"{name}/{mid}")
+    for norm, members in by_family.items():
+        providers = {m.split("/", 1)[0] for m in members}
+        if len(providers) >= 2:
+            pool(norm + IMAGE_SUFFIX, members,
+                 f"{CROSS_MARKER} {norm} across {', '.join(sorted(providers))} "
+                 f"(image generation)")
+
+    # 4. Prune: an `-image` pool nobody rebuilt this run is stale — unless it is
+    #    a provider's own entry, which this function never owns.
+    declared_providers = set(config.get("providers") or {})
+    vms[:] = [vm for vm in vms
+              if not (isinstance(vm, dict)
+                      and str(vm.get("source", "")).endswith(IMAGE_SUFFIX)
+                      and str(vm.get("source")) not in wanted
+                      and str(vm.get("source")) not in declared_providers)]
+    return len(pooled)
+
+
+def image_pool_violations(config: dict) -> Tuple[List[Tuple[str, str]], List[Tuple[str, str]]]:
+    """Both directions of the one rule, in a single walk of the VM list.
+
+    Returns `(generators held by a pool whose source lacks the `-image` suffix,
+    models held by an `-image` pool that cannot draw)`. A generator in a chat pool
+    reaches the client as a chat model and fails at the provider; a chat model in
+    an image pool reaches `/v1/images/generations` and fails there.
+
+    The second half is the one that is easy to miss, because `build_image_vms`
+    only ever *adds* generators — any other writer that rewrites an image pool's
+    targets can quietly make it mixed. What it caught: `aa-intelligence-image`
+    starts like a benchmark name, so a widening pass that asks only "is this a
+    benchmark VM?" poured the free chat models into it.
+    """
+    generators = {f"{name}/{mid}"
+                  for name, models in declared_image_models(config).items()
+                  for mid in models}
+    in_chat: List[Tuple[str, str]] = []
+    in_image: List[Tuple[str, str]] = []
+    for vm in ensure_virtual_models(config):
+        if not isinstance(vm, dict):
+            continue
+        source = str(vm.get("source", ""))
+        wants_generators = source.endswith(IMAGE_SUFFIX)
+        for model in _vm_target_models(vm):
+            if wants_generators:
+                if model not in generators:
+                    in_image.append((source, model))
+            elif model in generators:
+                in_chat.append((source, model))
+    return in_chat, in_image
 
 
 # --------------------------------------------------------------------------- #
