@@ -11,8 +11,11 @@ dependencies = [
 [project.scripts]
 llmfisher = "scripts.cli:main"
 sync = "scripts.cli:sync_main"
+discover = "scripts.cli:discover_main"
 agents = "scripts.cli:agents_main"
 benchmarks = "scripts.cli:benchmarks_main"
+image = "scripts.cli:image_main"
+discover-login = "scripts.cli:discover_login_main"
 
 [tool.uv]
 # No npm-style [scripts] table in uv — [project.scripts] entry points above

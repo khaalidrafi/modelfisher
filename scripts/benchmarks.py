@@ -27,9 +27,9 @@ import re
 
 import requests
 
-from sync_config import BENCHMARKS, VM_BENCHMARK_RANKING, VM_RANKING_DEFAULT
+from sync_config import BENCHMARKS, VM_BENCHMARK_RANKING, VM_RANKING_DEFAULT, VM_STRATEGY_DEFAULT, VM_FALLBACK_APPEND
 from providers import is_vm_excluded, CLIENT_TIER_SEGMENTS
-from sync import load_config, save_config, ensure_virtual_models, normalize_model_id, rule, C
+from sync import load_config, save_config, ensure_virtual_models, normalize_model_id, rule, C, reload_after_write
 
 
 # --------------------------------------------------------------------------- #
@@ -58,9 +58,12 @@ def benchmark_match_key(model_id: str) -> str:
     Same as normalize_model_id, but additionally treats '.', '_', and
     whitespace as '-' separators and drops client-tier segments
     (e.g. opencode's muse-spark-1.3-contributor-free is benchmarked
-    as "Muse Spark 1.3").
+    as "Muse Spark 1.3"). Also strips parenthetical qualifiers and
+    trailing date/version tags for robust benchmark matching.
     """
     s = normalize_model_id(model_id)
+    # Strip parenthetical annotations like (Reasoning, Max Effort) or (xhigh)
+    s = re.sub(r"\([^)]*\)", "", s)
     s = re.sub(r"[._\s]+", "-", s).strip("-")
     parts = [p for p in s.split("-") if p and p not in CLIENT_TIER_SEGMENTS]
     return "-".join(parts)
@@ -272,6 +275,68 @@ def update_benchmark_vms(config: dict, source_name: str,
 
 
 # --------------------------------------------------------------------------- #
+# Multimodal-only variants of ranking VMs (e.g. "aa-coding-multimodal")
+# --------------------------------------------------------------------------- #
+
+def build_multimodal_intersection_vms(config: dict,
+                                      ranked: Dict[str, List[str]],
+                                      dry_run: bool = False) -> Dict[str, int]:
+    """For each benchmark ranking VM (e.g. "aa-coding"), create a
+    "<name>-multimodal" variant containing only the targets that also appear
+    in the "multimodal" virtual model.
+
+    The "multimodal" VM is built by providers.py (metadata / brute-force) and
+    is expected to already exist in config. Targets keep their benchmark
+    ranking order. Returns: {variant_name: target_count}.
+    """
+    vms = ensure_virtual_models(config)
+
+    # Collect the set of models present in the multimodal VM.
+    multimodal_set: set = set()
+    for vm in vms:
+        if isinstance(vm, dict) and vm.get("source") == "multimodal":
+            for t in vm.get("targets", []):
+                if isinstance(t, dict) and t.get("model"):
+                    multimodal_set.add(t["model"])
+
+    if not multimodal_set:
+        return {}
+
+    results: Dict[str, int] = {}
+
+    for vm_name, targets in ranked.items():
+        mm_targets = [t for t in targets if t in multimodal_set]
+        if not mm_targets:
+            continue
+
+        variant_name = f"{vm_name}-multimodal"
+
+        # Remove any stale variant, then append (in-place list handling).
+        config["virtual_models"] = [
+            vm for vm in config["virtual_models"]
+            if not (isinstance(vm, dict) and vm.get("source") == variant_name)
+        ]
+        vms = config["virtual_models"]
+
+        if dry_run:
+            print(f"  [DRY RUN] {variant_name}: {len(mm_targets)} multimodal targets")
+            results[variant_name] = len(mm_targets)
+            continue
+
+        vms.append({
+            "source": variant_name,
+            "description": (f"Ranked by {vm_name} — multimodal models only "
+                           f"({len(mm_targets)} models)"),
+            "strategy": "failover",
+            "targets": [{"model": t} for t in mm_targets],
+        })
+        results[variant_name] = len(mm_targets)
+        print(f"  ✅ {variant_name}: {len(mm_targets)} multimodal targets")
+
+    return results
+
+
+# --------------------------------------------------------------------------- #
 # Benchmark ranking for existing list-based VMs (e.g. "free")
 # --------------------------------------------------------------------------- #
 
@@ -290,37 +355,56 @@ def parse_ranking_spec(spec: str) -> Optional[tuple]:
     return None
 
 
-def _resolve_vm_spec(vm: dict) -> Optional[str]:
-    """Resolve the ranking spec for a VM.
+def normalize_specs(spec: Any) -> List[str]:
+    """Coerce a ranking config value into an ordered list of specs.
 
-    Precedence: explicit override in VM_BENCHMARK_RANKING (string = use it,
-    None = opt out), else VM_RANKING_DEFAULT for list-based VMs.
-    Benchmark VMs (source matches "<benchmark>-<ranking>") are never re-ranked.
-    Returns None if the VM should not be ranked.
+    Accepts a single string ("aa-coding") or a Python list of strings used as
+    fallbacks ("[\"aa-coding\", \"aa-intelligence\"]" = rank by coding, then
+    rank whatever coding didn't cover by intelligence). Anything else → [].
     """
-    if not isinstance(vm, dict):
-        return None
-    source = vm.get("source", "")
-    if not source or not isinstance(vm.get("targets"), list):
-        return None
-    if _is_benchmark_vm(source):
-        return None
+    if isinstance(spec, str):
+        return [spec]
+    if isinstance(spec, (list, tuple)):
+        return [s for s in spec if isinstance(s, str) and s]
+    return []
 
-    override = VM_BENCHMARK_RANKING.get(source) if VM_BENCHMARK_RANKING else None
-    if source in (VM_BENCHMARK_RANKING or {}):
-        return override if isinstance(override, str) else None
-    if not VM_RANKING_DEFAULT:
-        return None
-    default_parsed = parse_ranking_spec(VM_RANKING_DEFAULT)
-    if default_parsed is None:
-        return None
-    benchmark_name, _ = default_parsed
-    # Default applies only when the benchmark's API key is available
+
+def _benchmark_key_available(spec: str) -> bool:
+    """True when the benchmark behind a "<benchmark>-<ranking>" spec has a key."""
+    parsed = parse_ranking_spec(spec)
+    if parsed is None:
+        return False
+    benchmark_name = parsed[0]
     api_key_env = (BENCHMARKS.get(benchmark_name, {}).get("api_key_env")
                    or f"{benchmark_name.upper()}_API_KEY")
-    if not os.getenv(api_key_env):
-        return None
-    return VM_RANKING_DEFAULT
+    return bool(os.getenv(api_key_env))
+
+
+def _resolve_vm_specs(vm: dict) -> List[str]:
+    """Resolve the ordered ranking specs for a VM (fallbacks included).
+
+    Precedence: explicit override in VM_BENCHMARK_RANKING (str or list = use
+    it, None = opt out), else VM_RANKING_DEFAULT for list-based VMs.
+    Benchmark VMs (source matches "<benchmark>-<ranking>") are never re-ranked.
+    The default is applied only when its benchmark has an API key (so an
+    unrankable source never displaces a working order); an explicit override is
+    always honoured — the user asked for it, and apply_vm_rankings still skips
+    specs that were not computed this run.
+    """
+    if not isinstance(vm, dict):
+        return []
+    source = vm.get("source", "")
+    if not source or not isinstance(vm.get("targets"), list):
+        return []
+    if _is_benchmark_vm(source):
+        return []
+
+    registry = VM_BENCHMARK_RANKING or {}
+    if source in registry:
+        return normalize_specs(registry[source])
+
+    return [s for s in normalize_specs(VM_RANKING_DEFAULT)
+            if _benchmark_key_available(s)]
 
 
 def _is_benchmark_vm(source: str) -> bool:
@@ -335,9 +419,11 @@ def apply_vm_rankings(config: dict, ranked: Dict[str, List[str]],
     By default ALL list-based VMs are ranked with VM_RANKING_DEFAULT when the
     benchmark's API key is set; per-VM overrides come from VM_BENCHMARK_RANKING.
 
-    For each ranked VM, targets present in the benchmark ranking are ordered
-    best-first and moved to the front; remaining targets keep their original
-    relative order at the end. The VM strategy is switched to "failover".
+    Ranking specs form an ORDERED FALLBACK CHAIN (Python lists, e.g.
+    ["aa-coding", "aa-intelligence"]): the first ranking orders as many targets
+    as it covers, the next orders only what the previous one left unranked, and
+    so on. Whatever no benchmark covers keeps its original relative order at the
+    very end. Strategy is set to VM_STRATEGY_DEFAULT.
 
     Returns: {vm_source: total_target_count} for VMs that were re-ranked.
     """
@@ -351,21 +437,8 @@ def apply_vm_rankings(config: dict, ranked: Dict[str, List[str]],
         if not isinstance(vm, dict):
             continue
         source = vm.get("source", "")
-        spec = _resolve_vm_spec(vm)
-        if not spec:
-            continue
-
-        parsed = parse_ranking_spec(spec)
-        if parsed is None:
-            print(f"  ⚠️  {source}: unknown ranking spec '{spec}' "
-                  f"(expected '<benchmark>-<ranking>'), skipping.")
-            continue
-        benchmark_name, ranking_name = parsed
-
-        rank_order = ranked.get(f"{benchmark_name}-{ranking_name}")
-        if rank_order is None:
-            print(f"  ⚠️  {source}: ranking '{benchmark_name}-{ranking_name}' "
-                  f"was not computed this run, skipping.")
+        specs = _resolve_vm_specs(vm)
+        if not specs:
             continue
 
         targets_list = [t.get("model") for t in vm.get("targets", [])
@@ -374,34 +447,122 @@ def apply_vm_rankings(config: dict, ranked: Dict[str, List[str]],
             print(f"  ⚠️  {source}: VM has no targets, skipping ranking.")
             continue
 
-        # Match targets to the ranking by benchmark match key, so e.g.
-        # openrouter/minimax/minimax-m3:free matches ranked "minimax-m3".
-        by_key: Dict[str, str] = {}
-        for t in targets_list:
-            by_key.setdefault(benchmark_match_key(t), t)
-        rank_ranked = []
-        seen = set()
-        for t in rank_order:
-            actual = by_key.get(benchmark_match_key(t))
-            if actual and actual not in seen:
-                rank_ranked.append(actual)
-                seen.add(actual)
-        rank_unranked = [t for t in targets_list if t not in seen]
-        ordered = rank_ranked + rank_unranked
+        # Chain the fallbacks: each ranking orders only what's still unranked.
+        remaining = list(targets_list)
+        ordered: List[str] = []
+        available: List[str] = []   # specs that could be applied at all
+        used_specs: List[str] = []  # specs that actually ordered something
+        for spec in specs:
+            if parse_ranking_spec(spec) is None:
+                print(f"  ⚠️  {source}: unknown ranking spec '{spec}' "
+                      f"(expected '<benchmark>-<ranking>'), skipping.")
+                continue
+            rank_order = ranked.get(spec)
+            if rank_order is None:
+                print(f"  ⚠️  {source}: ranking '{spec}' was not computed "
+                      f"this run, skipping.")
+                continue
+            available.append(spec)
+
+            # Match targets to the ranking by benchmark match key, so e.g.
+            # openrouter/minimax/minimax-m3:free matches ranked "minimax-m3".
+            by_key: Dict[str, str] = {}
+            for t in remaining:
+                by_key.setdefault(benchmark_match_key(t), t)
+            picked: List[str] = []
+            matched = set()
+            for t in rank_order:
+                actual = by_key.get(benchmark_match_key(t))
+                if actual and actual not in matched:
+                    picked.append(actual)
+                    matched.add(actual)
+            if not picked:
+                continue
+            ordered.extend(picked)
+            remaining = [t for t in remaining if t not in matched]
+            used_specs.append(spec)
+
+        if not available:
+            # No usable ranking for this VM: leave its order and strategy alone.
+            continue
+        ordered.extend(remaining)  # unbenchmarkable models keep their order
+
+        strategy = VM_STRATEGY_DEFAULT or "failover"
+        # A VM whose models no benchmark covers keeps its order but still becomes
+        # a failover list, exactly as before the fallback-chain change.
+        label = " → ".join(used_specs or available)
 
         if dry_run:
-            print(f"  [DRY RUN] {source}: would re-rank by "
-                  f"{benchmark_name}-{ranking_name} "
-                  f"({len(ordered)} targets, strategy → failover)")
+            print(f"  [DRY RUN] {source}: would re-rank by {label} "
+                  f"({len(ordered)} targets, strategy → {strategy})")
             continue
 
         vm["targets"] = [{"model": t} for t in ordered]
-        vm["strategy"] = "failover"
+        vm["strategy"] = strategy
         applied[source] = len(ordered)
-        print(f"  ✅ {source}: re-ranked by {benchmark_name}-{ranking_name} "
-              f"({len(ordered)} targets, strategy → failover)")
+        print(f"  ✅ {source}: re-ranked by {label} "
+              f"({len(ordered)} targets, strategy → {strategy})")
 
     return applied
+
+
+def append_fallback_vms(config: dict, dry_run: bool = False) -> Dict[str, int]:
+    """Append other VMs' targets to the end of each benchmark VM.
+
+    VM_FALLBACK_APPEND (a Python list, e.g. ["free"]) widens the benchmark
+    ranking VMs (aa-coding, aa-intelligence, …) with the models of those VMs
+    that the benchmark didn't cover, keeping the donor's order. A benchmark
+    ranks a few hundred models while the working pool is bigger — the appended
+    tail is what failover falls through to once the ranked head is exhausted.
+
+    Returns: {benchmark_vm: appended_count}.
+    """
+    specs = [s for s in (VM_FALLBACK_APPEND or []) if isinstance(s, str) and s]
+    if not specs:
+        return {}
+
+    vms = ensure_virtual_models(config)
+    by_source = {vm.get("source"): vm for vm in vms if isinstance(vm, dict)}
+
+    results: Dict[str, int] = {}
+    for source in specs:
+        donor = by_source.get(source)
+        if not isinstance(donor, dict) or not isinstance(donor.get("targets"), list):
+            print(f"  ⚠️  fallback VM '{source}' not found, skipping.")
+            continue
+        donor_models = [t.get("model") for t in donor["targets"]
+                        if isinstance(t, dict) and t.get("model")]
+        if not donor_models:
+            continue
+
+        for vm in vms:
+            if not isinstance(vm, dict):
+                continue
+            name = vm.get("source", "")
+            # Multimodal variants must stay multimodal-only — never widen them.
+            if name.endswith("-multimodal"):
+                continue
+            if not _is_benchmark_vm(name) or not isinstance(vm.get("targets"), list):
+                continue
+            existing = [t.get("model") for t in vm["targets"]
+                        if isinstance(t, dict) and t.get("model")]
+            extra = [m for m in donor_models if m not in existing]
+            if not extra:
+                continue
+            if dry_run:
+                print(f"  [DRY RUN] {name}: would append {len(extra)} "
+                      f"'{source}' model(s)")
+                results[name] = results.get(name, 0) + len(extra)
+                continue
+            vm["targets"].extend({"model": m} for m in extra)
+            vm["description"] = (f"{vm.get('description', name)} + "
+                                 f"{len(extra)} from '{source}'")
+            results[name] = results.get(name, 0) + len(extra)
+
+    for name, n in results.items():
+        if not dry_run:
+            print(f"  ✅ {name}: appended {n} fallback model(s)")
+    return results
 
 
 # --------------------------------------------------------------------------- #
@@ -465,6 +626,19 @@ def run_benchmarks(config: dict, config_path: Path,
                 results[vm_name] = len(targets)
                 print(f"  ✅ {vm_name}: {len(targets)} targets")
 
+        # Multimodal-only variants (e.g. "aa-coding-multimodal"): targets from
+        # the ranking VM that are also in the "multimodal" VM.
+        mm_results = build_multimodal_intersection_vms(config, ranked, dry_run=dry_run)
+        results.update(mm_results)
+
+    # Widen benchmark VMs with the models of VMs listed in VM_FALLBACK_APPEND
+    # (runs after all sources so every benchmark VM exists).
+    rule("Fallback VM append (VM_FALLBACK_APPEND)")
+    appended = append_fallback_vms(config, dry_run=dry_run)
+    if not appended:
+        print("  nothing appended")
+    results.update({f"{k} (+)": v for k, v in appended.items()})
+
     return results
 
 
@@ -479,6 +653,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sources", type=str, help="Comma-separated benchmark source names")
     p.add_argument("--list-sources", action="store_true")
     p.add_argument("--dry-run", action="store_true")
+    # The same auto-reload the sync paths get: this CLI writes GoModel's
+    # config.yaml too, and the gateway only reads that file at start or on
+    # `gomodel --reload`.
+    p.add_argument("--no-reload", action="store_true",
+                   help="After writing config.yaml, do not ask the gateway to re-read it")
     return p.parse_args()
 
 
@@ -526,6 +705,10 @@ def main() -> None:
         print("  No benchmark VMs created.")
     if args.dry_run:
         print("\n  [DRY RUN] Config NOT written.")
+    elif results:
+        # Only when the file above was really written — a pass that created no
+        # VM changed nothing for the gateway to re-read.
+        reload_after_write(args)
 
 
 if __name__ == "__main__":

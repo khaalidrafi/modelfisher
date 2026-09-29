@@ -17,7 +17,17 @@ Structure:
 Resolution logic (handled by providers.py / sync.py):
   1. Name in "builtin" dict    → GoModel type = name, URL = value
   2. Entry has "type" key      → custom-named built-in (e.g. ollama-cloud → type: ollama)
-  3. Entry has NO "type" key   → defaults to type "openai", base_url required
+  3. Entry has "models" key    → hardcoded models (id, description, metadata),
+                                 written straight to config.yaml, NO API calls
+  4. Entry has NO "type" key   → defaults to type "openai", base_url required
+
+Optional keys on any entry:
+  "api_key_env"  env var holding the key (default {NAME_UPPER}_API_KEY)
+  "media"        True for non-chat generators (image/video/audio): never probed,
+                 never in a chat VM, reached via GoModel's passthrough route
+  "expires"      YYYY-MM-DD, last day of a temporary campaign — afterwards the
+                 entry is dropped from config.yaml automatically
+  "campaign"     label printed next to the expiry during sync
 
 IMPORTANT: "builtin" URLs are used ONLY for API probing during sync.
 They are NEVER written to config.yaml — GoModel knows them internally.
@@ -78,6 +88,56 @@ PROVIDERS = {
         "base_url": "https://api.navy/v1",
     },
 
+    # ------------------------------------------------------------------ #
+    # Temporary campaigns: a limited-window free offer. "expires" is the LAST
+    # day the offer is valid (UTC), after which the entry disappears from every
+    # sync — sync.py's stale-provider purge then drops it from config.yaml, the
+    # VMs and the probe cache, so nobody has to remember to take it back out.
+    #
+    # "media": True marks NON-chat models (image/video/audio generation). They
+    # are never probed over /chat/completions, never joined into the free /
+    # cross-provider / benchmark VMs and never listed in agent configs. GoModel
+    # cannot translate GMI's media shape into /v1/images/generations, so they
+    # are reached through the passthrough route, which appends whatever comes
+    # after /p/<provider>/ onto base_url:
+    #
+    #   POST {gateway}/p/gmi-image/requests
+    #     {"model": "hy-image-v3.5-preview",
+    #      "payload": {"prompt": "...", "size": "1920x1080",
+    #                  "image": ["https://..."], "seed": 0}}
+    #   GET  {gateway}/p/gmi-image/requests/<request_id>   # status/outcome
+    #
+    # Or just run: uv run llmfisher image "a lighthouse at dawn"
+    # ------------------------------------------------------------------ #
+
+    "gmi-image": {
+        # GMI's media API, NOT its OpenAI-compatible chat host
+        # (https://api.gmi-serving.com/v1, configured above as "gmi").
+        "base_url": "https://console.gmicloud.ai/api/v1/ie/requestqueue/apikey",
+        # Same credential as the chat provider: one GMI account covers both.
+        "api_key_env": "GMI_API_KEY",
+        "media": True,
+        "campaign": "Hy Image week (https://gmicloud.ai/hy-week)",
+        "expires": "2026-10-01",
+        # Hardcoded: GMI's /v1/models listing is chat-only and never shows the
+        # media catalogue, so there is nothing to fetch here.
+        "models": [
+            {
+                "id": "hy-image-v3.5-preview",
+                "description": "Tencent Hunyuan Hy-Image 3.5 preview: text-to-image "
+                               "plus up to 5 reference images, 1K-2K output (4K by "
+                               "size). Free on GMI Cloud until 2026-10-01, per-image "
+                               "pricing after that. Generation is synchronous "
+                               "(10-60s); passthrough-only, not a chat model.",
+                # GoModel's config metadata layer (strongest after pricing
+                # overrides): `modes` is what makes this show up on
+                # /v1/models as an image model instead of a chat one, so
+                # clients can tell. Categories derive from it.
+                "metadata": {"modes": ["image_generation"]},
+            },
+        ],
+    },
+
 }
 
 # --------------------------------------------------------------------------- #
@@ -127,13 +187,34 @@ BENCHMARKS = {
 #
 # A ranking spec is "<benchmark>-<ranking>" (e.g. "aa-coding"). After every
 # sync, the VM's targets are reordered so the best-ranked models come first
-# and its strategy is switched to "failover". Models not covered by the
+# and its strategy is set to VM_STRATEGY_DEFAULT. Models not covered by any
 # benchmark keep their original relative order at the end of the target list.
+#
+# VM_RANKING_DEFAULT / VM_BENCHMARK_RANKING values are Python lists used as an
+# ORDERED FALLBACK CHAIN: the first ranking orders as many targets as it
+# covers, the next orders only what the previous one left unranked, and so on.
+# A single string still works (equivalent to a one-element list). Set to None
+# (or []) to disable ranking entirely.
+#   VM_RANKING_DEFAULT = ["aa-coding", "aa-intelligence"]  # coding first,
+#                                                          # then intelligence
+#
+# VM_STRATEGY_DEFAULT: routing strategy written into every re-ranked VM —
+#   "failover"    try targets in order until one works (default)
+#   "round_robin" spread requests evenly across all targets
+#
+# VM_FALLBACK_APPEND: list of other VM sources whose models get appended to
+#   the END of each benchmark VM (e.g. ["free"]). Benchmarks rank a few
+#   hundred models; this widens a benchmark VM to the full working pool so
+#   failover has somewhere to fall once the ranked head is exhausted.
 # --------------------------------------------------------------------------- #
 
-VM_RANKING_DEFAULT = "aa-coding"
+VM_RANKING_DEFAULT = ["aa-coding", "aa-intelligence"]
 
 VM_BENCHMARK_RANKING = {}
+
+VM_STRATEGY_DEFAULT = "failover"
+
+VM_FALLBACK_APPEND = ["free"]
 
 # --------------------------------------------------------------------------- #
 # Agent config sync: which client/agent configs to write with the
@@ -146,18 +227,207 @@ VM_BENCHMARK_RANKING = {}
 # Goose options: "set_default" (bool), "default_model" (str),
 #                "store_secret" (bool, default True).
 #
-# DOTFILES_DIR: Guix Home dotfiles root (e.g. "$DOTFILES"). When set, ALL
-# agent configs are written to DOTFILES_DIR/.config/<filename> and
-# symlinked into ~/.config by the home-dotfiles service (`guix home
-# reconfigure` to propagate). Opt an agent OUT with "dotfiles": False to
-# write it directly to ~/.config. Unset/unresolvable env var → direct
-# writes. GoModel's config.yaml is NOT affected — it always lives in the
-# project's config/ directory.
+# DOTFILES_DIR: Guix Home dotfiles root (e.g. "$DOTFILES"). When set, an agent
+# config is written under it at the SAME path it has under $HOME
+# (~/.config/goose/… → $DOTFILES/.config/goose/…, ~/.qoder/… → $DOTFILES/.qoder/…)
+# and the home-dotfiles service links it back (`guix home reconfigure` to
+# propagate). Opt an agent OUT with "dotfiles": False to write it only to its
+# real path. Unset/unresolvable env var → direct writes. GoModel's config.yaml is
+# NOT affected — it always lives in the project's config/ directory.
 # --------------------------------------------------------------------------- #
 
 DOTFILES_DIR = "$DOTFILES"
 
+# Also write directly to original agent paths (e.g. ~/.config/...) in addition
+# to DOTFILES_DIR for instant availability without waiting for reconfigure.
+WRITE_ORIGINAL_DIRS = True
+
 AGENTS = {
     "opencode": {},
     "goose": {},
+    # Qoder keeps its custom providers in ~/.qoder/settings.json, and that file
+    # stores the key LITERALLY (its own tokenharbor provider does the same) — no
+    # `{env:VAR}` indirection. So it must not be redirected into $DOTFILES, which
+    # is a git repo: a gateway key would be committed. "dotfiles": False writes it
+    # only to ~/.qoder/, which is 0600 and not version-controlled.
+    "qoder": {"dotfiles": False},
+}
+
+# --------------------------------------------------------------------------- #
+# GoModel auto-reload after a sync writes config.yaml.
+#
+# Why this exists: GoModel reads `config/config.yaml` at start and on
+# `gomodel --reload` — nothing else (docs, advanced/cli.org). So a sync that
+# writes the file and stops leaves the gateway serving the PREVIOUS provider
+# list, which is the "my new model is not on /v1/models" report. The reload is
+# done by scripts/sync.py through Docker's API on /var/run/docker.sock (mounted
+# read-only by docker-compose.yml) because no `docker` CLI exists in either
+# image, and the gateway image has no shell to send a signal through.
+#
+# `--reload` is safe by construction: it loads and validates the new file
+# FIRST and exits non-zero rather than swapping in a bad config, and the
+# listening socket is held for the process lifetime, so requests are not refused
+# mid-reload. `--no-reload` on the CLI skips all of it.
+#
+#   "container"  a name *hint*, not an exact name: compose calls the service
+#                `<project>-gomodel-1`, and `docker compose run` adds a
+#                `-run-<hash>` suffix. The shortest match wins.
+#   "command"    the docs' `docker exec my-gateway /gomodel --reload`. Absolute
+#                path, and no working directory is sent: Docker runs an exec in
+#                the container's own workdir (/app in this image), which is
+#                where ./data/gomodel.pid that --reload reads lives.
+# --------------------------------------------------------------------------- #
+
+GATEWAY_RELOAD = {
+    "socket": "/var/run/docker.sock",
+    "container": "gomodel",
+    "command": ["/gomodel", "--reload"],
+    "timeout": 15,
+}
+
+# --------------------------------------------------------------------------- #
+# Optional AI-powered discovery (strictly opt-in: only `--discover` reads this).
+#
+# Where to fish for free tiers / ongoing campaigns beyond the PROVIDERS registry
+# above. Every site costs one page fetch plus one Jev request per eight new
+# provider blocks, so keep this short and prefer pages that are refreshed often.
+#
+# "driver" (optional) how a page whose text is not in the static HTML gets read:
+#     "chromium"     one-shot headless render, no extra package (default)
+#     "browser-use"  managed browser session; can also click "click" first
+#     "cua-driver"   drive a live browser window (needs a display + the daemon)
+#   Override per run with --discover-driver / --discover-click.
+#
+# Nothing here is used by a plain `llmfisher sync`, and the finds are reported,
+# not configured: signing up and adding the provider is the user's job.
+# --------------------------------------------------------------------------- #
+
+DISCOVERY = {
+    # Curated lists of free LLM API tiers. Keep this short: every site costs one
+    # page fetch plus one Jev request per eight new provider blocks.
+    "sites": [
+        "https://raw.githubusercontent.com/open-free-llm-api/awesome-freellm-apis/main/README.md",
+        "https://raw.githubusercontent.com/amardeeplakshkar/awesome-free-llm-apis/main/README.md",
+        # Measured: 13 provider blocks llmfisher does not already have, 6 of them
+        # carrying a docs/signup link the reader tier can follow — the richest of
+        # the three seeds for prose, and the only one that names per-country hosts.
+        "https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/README.md",
+    ],
+    "driver": "chromium",
+    "click": None,
+    # Optional X.com source, off until you name something here. A search string or
+    # an @account becomes one page read with llmfisher's OWN signed-in profile
+    # (~/.cache/llmfisher/browser — sign it in once with `llmfisher discover-login x`
+    # from the desktop). Posts are cut up by code and judged by Jev exactly like a
+    # listing page; the browsing is read-only (nothing posted, liked or followed),
+    # and no cookie is ever read into a report. X's terms forbid automated access
+    # without approval, so use a purpose-made account if you turn this on.
+    # Needs a driver that can scroll a lazy-loaded timeline: "browser-use".
+    "x": {"searches": [], "accounts": []},
+    # Optional second tier, only reachable with `sync --discover --discover-agent`.
+    # A chat model on YOUR gateway reads one docs/signup page per candidate and
+    # reports what that page states, because a directory row says "free" while the
+    # vendor's own page says how free. It decides nothing: code picks the links and
+    # the endpoint candidates, Jev still judges and still accepts. Costs: one page
+    # fetch plus one chat call per block, capped by max_pages for the whole pass.
+    # "model" is any VM your gateway serves. Measured here on one ~500-word page:
+    # "groq" answered in 2.2 s, the aggregated "free" VM in 8-40 s and once past the
+    # 120 s timeout, "gemini" in 94 s — so name a single-vendor VM for a pass you
+    # want finished, and keep "free" if you would rather not spend one vendor's quota.
+    "agent": {"model": "free", "max_hops": 1, "max_pages": 6},
+    # Optional third check, only with `sync --discover --discover-official`. It closes
+    # the other half of the loop: a directory row says "free", the VENDOR's own page
+    # says whether it is free today. For each lead llmfisher reads the vendor's pricing
+    # page (a link the page itself named first, else https://<registered-domain>/pricing
+    # and /free — never a host nobody mentioned, never a private address) and puts the
+    # same two bars to it again: free-tier, needs-no-payment. It reports; it never
+    # deletes a lead, because an unreadable site is an absence of proof, not proof of a
+    # paid tier. Costs: up to max_pages page GETs for the whole pass (dead ends count),
+    # plus one Jev request per batch of leads — the same batching as discovery.
+    # Measured on one live pass over the three seed pages: 23 leads, 34 pages opened,
+    # 88 s, ~29k Jev input tokens (well under a cent) — which is why max_pages is set to
+    # cover a whole pass instead of stopping after five leads. Of those 23: 2 the vendor's
+    # own page confirmed free, 10 pages that do NOT state a free tier (a directory row its
+    # vendor does not back), 11 sites that gave nothing a plain GET could read. Raising
+    # this or `tries` buys coverage; neither can ever drop a lead.
+    # A date the vendor prints replaces our guessed expiry, which is the one outcome
+    # worth more than the lead itself.
+    "official": {"tries": 3, "max_pages": 36, "paths": ["pricing", "free"]},
+}
+
+# --------------------------------------------------------------------------- #
+# TypeSafe System One models — the judgment layer behind `--discover`.
+#
+# Jev takes a `state` plus typed questions and returns a probability per
+# question, so it is NOT a chat model and nothing here gets probed. This
+# account holds TypeSafe's own key and no OpenRouter subscription, so the
+# judgment goes straight to api.typesafe.ai — no gateway hop, no provider to
+# declare the model in, no allowlist to satisfy.
+#
+# The same body reaches two other hosts if you ever want them, and each wants
+# the name in its own shape:
+#   /v1/systemone on GoModel      native, needs v0.1.98+ and a TypeSafe key in the
+#                                 GATEWAY's environment; virtual models, guardrails on
+#                                 `state`, exact cache, failover, audit, usage. Name it
+#                                 provider-qualified: jev/jev-latest, jev/jev-1.13.0.
+#   /p/<name>/v1/systemone        passthrough on any GoModel, byte for byte, none of the
+#                                 above; the name is whatever that provider serves, so
+#                                 OpenRouter's publisher-scoped typesafe/jev-1.13.
+# A name from the wrong shape is refused with 400 Unknown model — measured, not
+# theorised: api.typesafe.ai rejects both `jev-1.13` and `typesafe/jev-1.13`.
+# The line in effect is printed by `--list-typesafe`, which also asks one tiny
+# question and reports the build that replied.
+#
+# To route it through the gateway instead: add a `jev` provider (type jev,
+# api_key_env JEV_API_KEY — GoModel defaults its base_url to api.typesafe.ai),
+# declare its models, restart the gateway, and change the three fields below.
+# providers.py already supports that type; only the registry entry is gone.
+#
+# Pricing/rate limits (docs.typesafe.ai/models, 2026-09): $42 per BILLION input
+# tokens ($0.042/Mtok; output is free), 1,200 requests/min and 250k tokens/s,
+# 64k tokens per request (32k for the state plus the longest single question).
+# A discovery batch is a page's provider blocks with five to six narrow
+# questions each, so a full pass costs well under a cent — `batch_size` trades
+# cost against the 32k state budget, not against quality. Measured through this
+# gateway: 282 input tokens = $0.000011844.
+#
+# "model" picks the judge. Prefer a PINNED id once you have tuned the accept
+# thresholds in discovery.py: an alias moves when TypeSafe ships a release, and
+# a moved alias can shift a 0.61 probability below the bar without any change on
+# our side. The version that answered is printed per request and can be read
+# back from any response's "model" field.
+#
+# Nothing here is used by a plain `llmfisher sync`. `TYPESAFE_MODEL` in the
+# environment overrides "model" for one run, which is how a candidate pin gets
+# tried. The key stays in the environment — never in this file.
+#
+#   uv run llmfisher sync --list-typesafe   # what this key serves, and does it answer
+# --------------------------------------------------------------------------- #
+
+TYPESAFE = {
+    # TypeSafe's own host, with TypeSafe's own key: this account has no OpenRouter
+    # subscription, so there is no gateway route to take. Nothing about the request
+    # body changes — only where it goes, under which key, and what the model is called.
+    # A $VAR or ${VAR} here is expanded from the environment when the call is made.
+    "base_url": "https://api.typesafe.ai",
+    "api_key_env": "TYPESAFE_API_KEY",
+    # Pinned, measured: `jev-latest` answered as `jev-1.13.0`, and a pinned build is
+    # what keeps the accept thresholds below meaning the same thing next month. TypeSafe
+    # refuses a short form (`jev-1.13` -> 400 Unknown model) and any `publisher/name`
+    # form, which is OpenRouter's or a gateway's idea of a name, not this host's.
+    # Try another build for one run without an edit: TYPESAFE_MODEL=jev-preview.
+    "model": "jev-1.13.0",
+    "batch_size": 8,          # provider blocks judged per request (fan-out)
+    "timeout": 60,            # seconds per request
+    "retries": 3,             # on 429/529 + transient codes, honouring retry-after
+
+    # What each name in "model" means, for `--list-typesafe` to print. Measured against
+    # this account: all three answer, and the two aliases resolve to the pinned build.
+    # Listing is the weak proof — /v1/models here shows only the aliases — so
+    # --list-typesafe also sends one tiny question and reports the build that replied.
+    "models": {
+        "jev-1.13.0": "pinned: the build measured today (thresholds tuned against it)",
+        "jev-latest": "alias: newest release, moves when TypeSafe ships",
+        "jev-preview": "alias: pre-release line, answers here as jev-1.13.0 today",
+    },
 }

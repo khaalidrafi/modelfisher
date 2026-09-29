@@ -18,7 +18,7 @@ set -euo pipefail
 # --------------------------------------------------------------------------- #
 
 CACHE_FILE="/app/config/.llmfisher_last_sync"
-SYNC_BIN="sync"
+SYNC_BIN="llmfisher"
 
 # Parse interval into seconds.
 parse_interval() {
@@ -57,10 +57,17 @@ sync_needed() {
 }
 
 # Run sync once; returns its exit code.
+#
+# The gateway reload is NOT done here any more: scripts/sync.py reloads GoModel
+# itself right after it writes config.yaml (see reload_after_write), which covers
+# every entry point — this entrypoint, `docker compose run`, a host shell, and
+# the --cross-only/--benchmarks paths. Reloading from here as well would ask the
+# gateway to re-read its config twice per sync, and the old SIGHUP-over-the-socket
+# approach was measured NOT to pick up a new provider.
 run_sync() {
     echo "$(date -Iseconds)  Starting llmfisher sync..."
     local rc=0
-    $SYNC_BIN "$@" || rc=$?
+    $SYNC_BIN sync "$@" || rc=$?
     if [ "$rc" -eq 0 ]; then
         date +%s > "$CACHE_FILE"
         echo "$(date -Iseconds)  Sync completed successfully."

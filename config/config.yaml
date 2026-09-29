@@ -1,21 +1,8 @@
 # GoModel config.yaml
-# Last auto-updated (sync.py): 2026-09-13T15:45:29.194630
-# Providers synced: gemini
-# Cross-provider virtual models: 5
-# Multimodal virtual models: 0
-# Auto-managed by sync.py
+# Last auto-updated (cross-provider): 2026-09-29T03:59:37.344201
+# Cross-provider virtual models: 6
+# Auto-managed by sync.py --cross-only
 providers:
-  bai:
-    type: openai
-    api_key: ${BAI_API_KEY}
-    models:
-    - id: hy3
-      description: ''
-    - id: mimo-v2.5
-      description: ''
-    - id: qwen3.8-flash
-      description: ''
-    base_url: https://api.b.ai/v1
   cloudflare:
     type: openai
     api_key: ${CLOUDFLARE_API_KEY}
@@ -75,6 +62,8 @@ providers:
     models:
     - id: antigravity-preview-05-2026
       description: Preview release of Antigravity Agent (05-2026)
+    - id: antigravity-preview-09-2026
+      description: Preview release of Antigravity Agent (09-2026)
     - id: deep-research-max-preview-04-2026
       description: Preview release (April 21st, 2026) of Deep Research Max
     - id: deep-research-preview-04-2026
@@ -89,30 +78,27 @@ providers:
       description: Gemini 3.1 Flash Lite
     - id: gemini-3.1-flash-lite-preview
       description: Gemini 3.1 Flash Lite Preview
+    - id: gemini-3.5-flash
+      description: Gemini 3.5 Flash
     - id: gemini-3.5-flash-lite
       description: Gemini 3.5 Flash Lite
-    - id: gemini-flash-lite-latest
-      description: Latest release of Gemini Flash-Lite
+    - id: gemini-3.6-flash
+      description: Gemini 3.6 Flash
+    - id: gemini-3.7-flash
+      description: Gemini 3.7 Flash
+    - id: gemini-3.8-flash
+      description: Gemini 3.8 Flash
     - id: gemini-robotics-er-2-preview
       description: Gemini Robotics-ER 2 Preview
     - id: gemma-4-26b-a4b-it
       description: Gemma 4 26B A4B IT
-  gmi:
-    type: openai
-    api_key: ${GMI_API_KEY}
-    models:
-    - id: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
-      description: ''
-    base_url: https://api.gmi-serving.com/v1
+    - id: gemma-4-31b-it
+      description: Gemma 4 31B IT
   groq:
     type: groq
     api_key: ${GROQ_API_KEY}
     models:
     - id: allam-2-7b
-      description: ''
-    - id: groq/compound
-      description: ''
-    - id: groq/compound-mini
       description: ''
     - id: meta-llama/llama-prompt-guard-2-22m
       description: ''
@@ -124,42 +110,13 @@ providers:
       description: ''
     - id: openai/gpt-oss-safeguard-20b
       description: ''
-    - id: qwen/qwen3.6-27b
-      description: ''
     - id: qwen/qwen3.8-27b
       description: ''
-  ollama-cloud:
-    type: ollama
-    api_key: ${OLLAMA_API_KEY}
-    models:
-    - id: gemma4:31b
-      description: ''
-    - id: gpt-oss:120b
-      description: ''
-    - id: gpt-oss:20b
-      description: ''
-    - id: nemotron-3-nano:30b
-      description: ''
-    - id: nemotron-3-super
-      description: ''
-    - id: nemotron-3-ultra
-      description: ''
-    base_url: https://ollama.com/v1
-  zai:
-    type: zai
-    api_key: ${ZAI_API_KEY}
-    models:
-    - id: glm-4.7-flash
-      description: "GLM-4.7 Flash \u2014 free text model, 128K context."
-    - id: glm-4.5-flash
-      description: "GLM-4.5 Flash \u2014 free lightweight instruction-tuned model."
-    - id: glm-4.6v-flash
-      description: "GLM-4.6V Flash \u2014 free vision-language model with image understanding."
   opencode:
     type: openai
     api_key: ${OPENCODE_API_KEY}
     models:
-    - id: deepseek-v4-flash-free
+    - id: jev-1.13-free
       description: ''
     - id: ling-3.0-flash-fin-free
       description: ''
@@ -174,16 +131,103 @@ providers:
     - id: nemotron-3.5-lightning-free
       description: ''
     base_url: https://opencode.ai/zen/v1
+  zai:
+    type: zai
+    api_key: ${ZAI_API_KEY}
+    models:
+    - id: glm-4.7-flash
+      description: "GLM-4.7 Flash \u2014 free text model, 128K context."
+    - id: glm-4.5-flash
+      description: "GLM-4.5 Flash \u2014 free lightweight instruction-tuned model."
+    - id: glm-4.6v-flash
+      description: "GLM-4.6V Flash \u2014 free vision-language model with image understanding."
+  openrouter:
+    type: openrouter
+    api_key: ${OPENROUTER_API_KEY}
+    models:
+    - id: cohere/north-mini-code:free
+      description: North Mini Code is Cohere's first agentic coding model and the debut of its North family. A sparse mixture-of-experts model with 30B total parameters and 3B active, it is optimized...
+    - id: dots-studio/dots-3-note-preview:free
+      description: Dots3-Note Preview is an open-weight mixture-of-experts model from Dots Studio, with 16B active parameters out of 280B total. It is the lightest model in the Dots 3 family and is...
+    - id: google/gemma-4-26b-a4b-it:free
+      description: "Gemma 4 26B A4B IT is an instruction-tuned Mixture-of-Experts (MoE) model from Google DeepMind. Despite 25.2B total parameters, only 3.8B activate per token during inference \u2014 delivering near-31B quality at..."
+    - id: google/gemma-4-31b-it:free
+      description: Gemma 4 31B Instruct is Google DeepMind's 30.7B dense multimodal model supporting text and image input with text output. Features a 256K token context window, configurable thinking/reasoning mode, native function...
+    - id: inclusionai/ling-3.0-flash-fin:free
+      description: Ling 3.0 Flash Fin is a finance-focused mixture-of-experts model from InclusionAI, built on Ling 3.0 Flash with 5.1B active parameters out of 124B total. It is designed for real-world investment...
+    - id: inclusionai/ling-3.0-flash-sante:free
+      description: Ling 3.0 Flash Sante is a health and medicine-focused mixture-of-experts model from InclusionAI, built on Ling 3.0 Flash with 5.1B active parameters out of 124B total. It is designed for...
+    - id: liquid/lfm-2.5-2.6b:free
+      description: LFM2.5-2.6B is a compact reasoning model from Liquid AI. It is suited for agent workflows, data extraction, RAG, and long-context processing. Liquid advises against using it for agentic coding or...
+    - id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+      description: "NVIDIA Nemotron\u2122 3 Nano Omni is a 30B-A3B open multimodal model designed to function as a perception and context sub-agent in enterprise agent systems. It accepts text, image, video, and..."
+    - id: nvidia/nemotron-3-super-120b-a12b:free
+      description: NVIDIA Nemotron 3 Super is a 120B-parameter open hybrid MoE model, activating just 12B parameters for maximum compute efficiency and accuracy in complex multi-agent applications. Built on a hybrid Mamba-Transformer...
+    - id: nvidia/nemotron-3-ultra-550b-a55b:free
+      description: NVIDIA Nemotron 3 Ultra is an open frontier-reasoning and orchestration model from NVIDIA, with 55B active parameters out of 550B total (MoE). Built on a hybrid Transformer-Mamba mixture-of-experts architecture, it...
+    - id: nvidia/nemotron-3.5-content-safety:free
+      description: NVIDIA Nemotron 3.5 Content Safety is a compact 4B-parameter multimodal guardrail model from NVIDIA, fine-tuned from Google Gemma-3-4B. It moderates both inputs to and responses from LLMs and VLMs, accepting...
+    - id: nvidia/nemotron-3.5-lightning:free
+      description: NVIDIA Nemotron 3.5 Lightning is an open mixture-of-experts model from NVIDIA, with 3B active parameters out of 30B total. It is suited for high-throughput agentic workloads and specialized tasks that...
+    - id: openrouter/free
+      description: The simplest way to get free inference. openrouter/free is a router that selects free models at random from the models available on OpenRouter. The router smartly filters for models that...
+    - id: poolside/laguna-s-2.1:free
+      description: Laguna S 2.1 is the latest coding agent model from [Poolside](<https://poolside.ai/>). Laguna S 2.1 is a 118B total parameter model with 8B active parameters, scoring 70.2% on Terminal-Bench 2.1 and...
+    - id: poolside/laguna-xs-2.1:free
+      description: Laguna XS 2.1 is the latest coding agent model in the 33B-A3B category from [Poolside](https://poolside.ai/) and a step forward from their Laguna XS.2 model (released in April 2026). It combines...
+    - id: qwen/qwen3.8-27b:free
+      description: Qwen3.8 27B is an open-weight dense vision-language model from Qwen. It is suited for coding, professional workflows, research, multimodal interaction, and long-running agent tasks, with flexible thinking that can be...
+    - id: stealth/space-bunny-alpha
+      description: Space Bunny Alpha is an anonymous large model with blazing-fast inference, strong coding capabilities and native multimodal input support. It delivers adjustable reasoning effort, and a 1M-token context window. Space...
+    - id: thinkingmachines/inkling-small:free
+      description: Inkling Small is an open-weight multimodal mixture-of-experts model from Thinking Machines Lab, with 12B active parameters out of 276B total. It is positioned as the smaller, more efficient member of...
+    - id: thinkingmachines/inkling:free
+      description: Inkling is an open-weight multimodal mixture-of-experts model from Thinking Machines Lab, with 41B active parameters out of 975B total. It is designed for general-purpose reasoning, coding, agentic and tool-use systems,...
+    - id: z-ai/glm-5.2:free
+      description: GLM 5.2 is a large-scale reasoning model from Z.ai. It supports text input and output with a 1M-token context window, and is suited for long-horizon agent workflows, project-level software engineering,...
+  gmi-image:
+    type: openai
+    api_key: ${GMI_API_KEY}
+    models:
+    - id: hy-image-v3.5-preview
+      description: 'Tencent Hunyuan Hy-Image 3.5 preview: text-to-image plus up to 5 reference images, 1K-2K output (4K by size). Free on GMI Cloud until 2026-10-01, per-image pricing after that. Generation is synchronous (10-60s); passthrough-only, not a chat model.'
+      metadata:
+        modes:
+        - image_generation
+    base_url: https://console.gmicloud.ai/api/v1/ie/requestqueue/apikey
 virtual_models:
 - source: free
   description: All free chat models from all providers
   strategy: failover
   targets:
-  - model: bai/hy3
-  - model: bai/mimo-v2.5
-  - model: bai/qwen3.8-flash
-  - model: cloudflare/@cf/aisingapore/gemma-sea-lion-v4-27b-it
+  - model: gemini/gemini-3.8-flash
+  - model: gemini/gemini-3.7-flash
+  - model: gemini/gemini-3.5-flash
+  - model: gemini/gemini-3.6-flash
+  - model: openrouter/z-ai/glm-5.2:free
+  - model: cloudflare/@cf/qwen/qwen3.8-27b
+  - model: openrouter/inclusionai/ling-3.0-flash-fin:free
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: gemini/gemini-3.5-flash-lite
+  - model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+  - model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
+  - model: openrouter/cohere/north-mini-code:free
+  - model: gemini/gemini-3.1-flash-lite-preview
+  - model: cloudflare/@cf/openai/gpt-oss-120b
+  - model: openrouter/nvidia/nemotron-3.5-lightning:free
+  - model: cloudflare/@cf/openai/gpt-oss-20b
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: gemini/gemini-3-flash-preview
+  - model: cloudflare/@cf/zai-org/glm-4.7-flash
+  - model: gemini/gemini-2.5-flash
+  - model: groq/openai/gpt-oss-120b
+  - model: groq/openai/gpt-oss-20b
+  - model: cloudflare/@cf/qwen/qwq-32b
   - model: cloudflare/@cf/deepseek-ai/deepseek-r1-distill-qwen-32b
+  - model: cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct
+  - model: cloudflare/@cf/aisingapore/gemma-sea-lion-v4-27b-it
   - model: cloudflare/@cf/google/gemma-2b-it-lora
   - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
   - model: cloudflare/@cf/google/gemma-7b-it-lora
@@ -199,58 +243,45 @@ virtual_models:
   - model: cloudflare/@cf/mistralai/mistral-small-3.1-24b-instruct
   - model: cloudflare/@cf/moondream/moondream3.1-9B-A2B
   - model: cloudflare/@cf/nvidia/nemotron-3-120b-a12b
-  - model: cloudflare/@cf/openai/gpt-oss-120b
-  - model: cloudflare/@cf/openai/gpt-oss-20b
-  - model: cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct
   - model: cloudflare/@cf/qwen/qwen3-30b-a3b-fp8
-  - model: cloudflare/@cf/qwen/qwen3.8-27b
-  - model: cloudflare/@cf/qwen/qwq-32b
-  - model: cloudflare/@cf/zai-org/glm-4.7-flash
-  - model: gmi/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
-  - model: groq/allam-2-7b
-  - model: groq/groq/compound
-  - model: groq/groq/compound-mini
-  - model: groq/meta-llama/llama-prompt-guard-2-22m
-  - model: groq/meta-llama/llama-prompt-guard-2-86m
-  - model: groq/openai/gpt-oss-120b
-  - model: groq/openai/gpt-oss-20b
-  - model: groq/openai/gpt-oss-safeguard-20b
-  - model: groq/qwen/qwen3.6-27b
-  - model: groq/qwen/qwen3.8-27b
-  - model: ollama-cloud/gemma4:31b
-  - model: ollama-cloud/gpt-oss:120b
-  - model: ollama-cloud/gpt-oss:20b
-  - model: ollama-cloud/nemotron-3-nano:30b
-  - model: ollama-cloud/nemotron-3-super
-  - model: ollama-cloud/nemotron-3-ultra
+  - model: gemini/antigravity-preview-05-2026
+  - model: gemini/antigravity-preview-09-2026
+  - model: gemini/deep-research-max-preview-04-2026
+  - model: gemini/deep-research-preview-04-2026
+  - model: gemini/deep-research-pro-preview-12-2025
+  - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-robotics-er-2-preview
+  - model: gemini/gemma-4-26b-a4b-it
+  - model: gemini/gemma-4-31b-it
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
-  - model: gemini/antigravity-preview-05-2026
-  - model: gemini/deep-research-max-preview-04-2026
-  - model: gemini/deep-research-preview-04-2026
-  - model: gemini/deep-research-pro-preview-12-2025
-  - model: gemini/gemini-2.5-flash
-  - model: gemini/gemini-3-flash-preview
-  - model: gemini/gemini-3.1-flash-lite
-  - model: gemini/gemini-3.1-flash-lite-preview
-  - model: gemini/gemini-3.5-flash-lite
-  - model: gemini/gemini-flash-lite-latest
-  - model: gemini/gemini-robotics-er-2-preview
-  - model: gemini/gemma-4-26b-a4b-it
-- source: bai
-  description: All working bai models
-  strategy: round_robin
-  targets:
-  - model: bai/hy3
-  - model: bai/mimo-v2.5
-  - model: bai/qwen3.8-flash
+  - model: openrouter/dots-studio/dots-3-note-preview:free
+  - model: openrouter/google/gemma-4-26b-a4b-it:free
+  - model: openrouter/google/gemma-4-31b-it:free
+  - model: openrouter/inclusionai/ling-3.0-flash-sante:free
+  - model: openrouter/liquid/lfm-2.5-2.6b:free
+  - model: openrouter/nvidia/nemotron-3.5-content-safety:free
+  - model: openrouter/poolside/laguna-s-2.1:free
+  - model: openrouter/poolside/laguna-xs-2.1:free
+  - model: openrouter/stealth/space-bunny-alpha
+  - model: groq/allam-2-7b
+  - model: groq/meta-llama/llama-prompt-guard-2-22m
+  - model: groq/meta-llama/llama-prompt-guard-2-86m
+  - model: groq/openai/gpt-oss-safeguard-20b
+  - model: groq/qwen/qwen3.8-27b
 - source: cloudflare
   description: All working cloudflare models
-  strategy: round_robin
+  strategy: failover
   targets:
-  - model: cloudflare/@cf/aisingapore/gemma-sea-lion-v4-27b-it
+  - model: cloudflare/@cf/qwen/qwen3.8-27b
+  - model: cloudflare/@cf/openai/gpt-oss-120b
+  - model: cloudflare/@cf/openai/gpt-oss-20b
+  - model: cloudflare/@cf/zai-org/glm-4.7-flash
+  - model: cloudflare/@cf/qwen/qwq-32b
   - model: cloudflare/@cf/deepseek-ai/deepseek-r1-distill-qwen-32b
+  - model: cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct
+  - model: cloudflare/@cf/aisingapore/gemma-sea-lion-v4-27b-it
   - model: cloudflare/@cf/google/gemma-2b-it-lora
   - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
   - model: cloudflare/@cf/google/gemma-7b-it-lora
@@ -266,146 +297,299 @@ virtual_models:
   - model: cloudflare/@cf/mistralai/mistral-small-3.1-24b-instruct
   - model: cloudflare/@cf/moondream/moondream3.1-9B-A2B
   - model: cloudflare/@cf/nvidia/nemotron-3-120b-a12b
-  - model: cloudflare/@cf/openai/gpt-oss-120b
-  - model: cloudflare/@cf/openai/gpt-oss-20b
-  - model: cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct
   - model: cloudflare/@cf/qwen/qwen3-30b-a3b-fp8
-  - model: cloudflare/@cf/qwen/qwen3.8-27b
-  - model: cloudflare/@cf/qwen/qwq-32b
-  - model: cloudflare/@cf/zai-org/glm-4.7-flash
 - source: gemini
   description: All working gemini models
-  strategy: round_robin
+  strategy: failover
   targets:
+  - model: gemini/gemini-3.8-flash
+  - model: gemini/gemini-3.7-flash
+  - model: gemini/gemini-3.5-flash
+  - model: gemini/gemini-3.6-flash
+  - model: gemini/gemini-3.5-flash-lite
+  - model: gemini/gemini-3.1-flash-lite-preview
+  - model: gemini/gemini-3-flash-preview
+  - model: gemini/gemini-2.5-flash
   - model: gemini/antigravity-preview-05-2026
+  - model: gemini/antigravity-preview-09-2026
   - model: gemini/deep-research-max-preview-04-2026
   - model: gemini/deep-research-preview-04-2026
   - model: gemini/deep-research-pro-preview-12-2025
-  - model: gemini/gemini-2.5-flash
-  - model: gemini/gemini-3-flash-preview
   - model: gemini/gemini-3.1-flash-lite
-  - model: gemini/gemini-3.1-flash-lite-preview
-  - model: gemini/gemini-3.5-flash-lite
-  - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
-- source: gmi
-  description: All working gmi models
-  strategy: round_robin
-  targets:
-  - model: gmi/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+  - model: gemini/gemma-4-31b-it
 - source: groq
   description: All working groq models
-  strategy: round_robin
+  strategy: failover
   targets:
-  - model: groq/allam-2-7b
-  - model: groq/groq/compound
-  - model: groq/groq/compound-mini
-  - model: groq/meta-llama/llama-prompt-guard-2-22m
-  - model: groq/meta-llama/llama-prompt-guard-2-86m
+  - model: groq/qwen/qwen3.8-27b
   - model: groq/openai/gpt-oss-120b
   - model: groq/openai/gpt-oss-20b
+  - model: groq/allam-2-7b
+  - model: groq/meta-llama/llama-prompt-guard-2-22m
+  - model: groq/meta-llama/llama-prompt-guard-2-86m
   - model: groq/openai/gpt-oss-safeguard-20b
-  - model: groq/qwen/qwen3.6-27b
-  - model: groq/qwen/qwen3.8-27b
-- source: ollama-cloud
-  description: All working ollama-cloud models
-  strategy: round_robin
+- source: opencode
+  description: All opencode models (client-only, unprobed)
+  strategy: failover
   targets:
-  - model: ollama-cloud/gemma4:31b
-  - model: ollama-cloud/gpt-oss:120b
-  - model: ollama-cloud/gpt-oss:20b
-  - model: ollama-cloud/nemotron-3-nano:30b
-  - model: ollama-cloud/nemotron-3-super
-  - model: ollama-cloud/nemotron-3-ultra
+  - model: opencode/ling-3.0-flash-fin-free
+  - model: opencode/nemotron-3.5-lightning-free
+  - model: opencode/mimo-v2.5-free
+  - model: opencode/jev-1.13-free
+  - model: opencode/muse-spark-1.2-contributor-free
+  - model: opencode/muse-spark-1.3-contributor-free
+  - model: opencode/nemotron-3-ultra-free
 - source: zai
   description: All working zai models
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
 - source: gemma-4-26b-a4b-it
-  description: '[cross-provider] gemma-4-26b-a4b-it across cloudflare, gemini'
+  description: '[cross-provider] gemma-4-26b-a4b-it across cloudflare, gemini, openrouter'
   strategy: round_robin
   targets:
   - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
   - model: gemini/gemma-4-26b-a4b-it
+  - model: openrouter/google/gemma-4-26b-a4b-it:free
 - source: gpt-oss-120b
-  description: '[cross-provider] gpt-oss-120b across cloudflare, groq, ollama-cloud'
+  description: '[cross-provider] gpt-oss-120b across cloudflare, groq'
   strategy: round_robin
   targets:
   - model: cloudflare/@cf/openai/gpt-oss-120b
   - model: groq/openai/gpt-oss-120b
-  - model: ollama-cloud/gpt-oss:120b
 - source: gpt-oss-20b
-  description: '[cross-provider] gpt-oss-20b across cloudflare, groq, ollama-cloud'
+  description: '[cross-provider] gpt-oss-20b across cloudflare, groq'
   strategy: round_robin
   targets:
   - model: cloudflare/@cf/openai/gpt-oss-20b
   - model: groq/openai/gpt-oss-20b
-  - model: ollama-cloud/gpt-oss:20b
 - source: qwen3.8-27b
-  description: '[cross-provider] qwen3.8-27b across cloudflare, groq'
+  description: '[cross-provider] qwen3.8-27b across cloudflare, groq, openrouter'
   strategy: round_robin
   targets:
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: groq/qwen/qwen3.8-27b
+  - model: openrouter/qwen/qwen3.8-27b:free
 - source: glm-4.7-flash
   description: '[cross-provider] glm-4.7-flash across cloudflare, zai'
   strategy: round_robin
   targets:
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
   - model: zai/glm-4.7-flash
-- source: opencode
-  description: All opencode models (client-only, unprobed)
+- source: openrouter
+  description: All working openrouter models
+  strategy: failover
+  targets:
+  - model: openrouter/z-ai/glm-5.2:free
+  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: openrouter/inclusionai/ling-3.0-flash-fin:free
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+  - model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
+  - model: openrouter/cohere/north-mini-code:free
+  - model: openrouter/nvidia/nemotron-3.5-lightning:free
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+  - model: openrouter/dots-studio/dots-3-note-preview:free
+  - model: openrouter/google/gemma-4-26b-a4b-it:free
+  - model: openrouter/google/gemma-4-31b-it:free
+  - model: openrouter/inclusionai/ling-3.0-flash-sante:free
+  - model: openrouter/liquid/lfm-2.5-2.6b:free
+  - model: openrouter/nvidia/nemotron-3.5-content-safety:free
+  - model: openrouter/openrouter/free
+  - model: openrouter/poolside/laguna-s-2.1:free
+  - model: openrouter/poolside/laguna-xs-2.1:free
+  - model: openrouter/stealth/space-bunny-alpha
+- source: gemma-4-31b-it
+  description: '[cross-provider] gemma-4-31b-it across gemini, openrouter'
   strategy: round_robin
   targets:
-  - model: opencode/deepseek-v4-flash-free
-  - model: opencode/ling-3.0-flash-fin-free
-  - model: opencode/mimo-v2.5-free
-  - model: opencode/muse-spark-1.2-contributor-free
-  - model: opencode/muse-spark-1.3-contributor-free
-  - model: opencode/nemotron-3-ultra-free
-  - model: opencode/nemotron-3.5-lightning-free
-- source: openrouter-free
-  description: All free OpenRouter models
+  - model: gemini/gemma-4-31b-it
+  - model: openrouter/google/gemma-4-31b-it:free
+- source: aa-intelligence-multimodal
+  description: "Ranked by aa-intelligence \u2014 multimodal models only (3 models)"
   strategy: failover
-  targets: []
+  targets:
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+- source: aa-coding-multimodal
+  description: "Ranked by aa-coding \u2014 multimodal models only (3 models)"
+  strategy: failover
+  targets:
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+- source: multimodal
+  description: Models supporting multimodal (image) input
+  strategy: failover
+  targets:
+  - model: groq/qwen/qwen3.8-27b
 - source: aa-intelligence
-  description: Ranked by AA intelligence (20 models)
-  strategy: round_robin
+  description: Ranked by AA intelligence (24 models) + 50 from 'free'
+  strategy: failover
   targets:
   - model: gemini/gemini-3.8-flash
   - model: gemini/gemini-3.7-flash
   - model: gemini/gemini-3.6-flash
   - model: qwen3.8-27b
+  - model: openrouter/z-ai/glm-5.2:free
   - model: gemini/gemini-3.5-flash
-  - model: bai/hy3
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: gemini/gemini-3-flash-preview
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+  - model: openrouter/inclusionai/ling-3.0-flash-fin:free
   - model: gemini/gemini-3.5-flash-lite
-  - model: bai/mimo-v2.5
-  - model: groq/qwen/qwen3.6-27b
   - model: gemini/gemini-3.1-flash-lite-preview
   - model: glm-4.7-flash
-  - model: gpt-oss-120b
   - model: gemini/gemini-2.5-flash
-  - model: cloudflare/@cf/qwen/qwq-32b
+  - model: openrouter/nvidia/nemotron-3.5-lightning:free
+  - model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
+  - model: gpt-oss-120b
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
   - model: gpt-oss-20b
+  - model: openrouter/cohere/north-mini-code:free
+  - model: cloudflare/@cf/qwen/qwq-32b
   - model: cloudflare/@cf/deepseek-ai/deepseek-r1-distill-qwen-32b
   - model: cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct
+  - model: cloudflare/@cf/qwen/qwen3.8-27b
+  - model: cloudflare/@cf/openai/gpt-oss-120b
+  - model: cloudflare/@cf/openai/gpt-oss-20b
+  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: cloudflare/@cf/zai-org/glm-4.7-flash
+  - model: groq/openai/gpt-oss-120b
+  - model: groq/openai/gpt-oss-20b
+  - model: cloudflare/@cf/aisingapore/gemma-sea-lion-v4-27b-it
+  - model: cloudflare/@cf/google/gemma-2b-it-lora
+  - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
+  - model: cloudflare/@cf/google/gemma-7b-it-lora
+  - model: cloudflare/@cf/ibm-granite/granite-4.0-h-micro
+  - model: cloudflare/@cf/meta-llama/llama-2-7b-chat-hf-lora
+  - model: cloudflare/@cf/meta/llama-3.1-8b-instruct-fp8
+  - model: cloudflare/@cf/meta/llama-3.2-1b-instruct
+  - model: cloudflare/@cf/meta/llama-3.2-3b-instruct
+  - model: cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast
+  - model: cloudflare/@cf/meta/llama-4-scout-17b-16e-instruct
+  - model: cloudflare/@cf/meta/llama-guard-3-8b
+  - model: cloudflare/@cf/mistral/mistral-7b-instruct-v0.2-lora
+  - model: cloudflare/@cf/mistralai/mistral-small-3.1-24b-instruct
+  - model: cloudflare/@cf/moondream/moondream3.1-9B-A2B
+  - model: cloudflare/@cf/nvidia/nemotron-3-120b-a12b
+  - model: cloudflare/@cf/qwen/qwen3-30b-a3b-fp8
+  - model: gemini/antigravity-preview-05-2026
+  - model: gemini/antigravity-preview-09-2026
+  - model: gemini/deep-research-max-preview-04-2026
+  - model: gemini/deep-research-preview-04-2026
+  - model: gemini/deep-research-pro-preview-12-2025
+  - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-robotics-er-2-preview
+  - model: gemini/gemma-4-26b-a4b-it
+  - model: gemini/gemma-4-31b-it
+  - model: zai/glm-4.7-flash
+  - model: zai/glm-4.5-flash
+  - model: zai/glm-4.6v-flash
+  - model: openrouter/dots-studio/dots-3-note-preview:free
+  - model: openrouter/google/gemma-4-26b-a4b-it:free
+  - model: openrouter/google/gemma-4-31b-it:free
+  - model: openrouter/inclusionai/ling-3.0-flash-sante:free
+  - model: openrouter/liquid/lfm-2.5-2.6b:free
+  - model: openrouter/nvidia/nemotron-3.5-content-safety:free
+  - model: openrouter/poolside/laguna-s-2.1:free
+  - model: openrouter/poolside/laguna-xs-2.1:free
+  - model: openrouter/stealth/space-bunny-alpha
+  - model: groq/allam-2-7b
+  - model: groq/meta-llama/llama-prompt-guard-2-22m
+  - model: groq/meta-llama/llama-prompt-guard-2-86m
+  - model: groq/openai/gpt-oss-safeguard-20b
+  - model: groq/qwen/qwen3.8-27b
 - source: aa-coding
-  description: Ranked by AA coding (15 models)
+  description: Ranked by AA coding (18 models) + 55 from 'free'
   strategy: failover
   targets:
   - model: gemini/gemini-3.8-flash
   - model: gemini/gemini-3.7-flash
   - model: gemini/gemini-3.5-flash
   - model: gemini/gemini-3.6-flash
+  - model: openrouter/z-ai/glm-5.2:free
   - model: qwen3.8-27b
-  - model: bai/hy3
-  - model: bai/mimo-v2.5
-  - model: groq/qwen/qwen3.6-27b
+  - model: openrouter/inclusionai/ling-3.0-flash-fin:free
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
   - model: gemini/gemini-3.5-flash-lite
+  - model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+  - model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
+  - model: openrouter/cohere/north-mini-code:free
   - model: gemini/gemini-3.1-flash-lite-preview
   - model: gpt-oss-120b
+  - model: openrouter/nvidia/nemotron-3.5-lightning:free
   - model: gpt-oss-20b
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+  - model: cloudflare/@cf/qwen/qwen3.8-27b
+  - model: cloudflare/@cf/openai/gpt-oss-120b
+  - model: cloudflare/@cf/openai/gpt-oss-20b
+  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: gemini/gemini-3-flash-preview
+  - model: cloudflare/@cf/zai-org/glm-4.7-flash
+  - model: gemini/gemini-2.5-flash
+  - model: groq/openai/gpt-oss-120b
+  - model: groq/openai/gpt-oss-20b
+  - model: cloudflare/@cf/qwen/qwq-32b
+  - model: cloudflare/@cf/deepseek-ai/deepseek-r1-distill-qwen-32b
+  - model: cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct
+  - model: cloudflare/@cf/aisingapore/gemma-sea-lion-v4-27b-it
+  - model: cloudflare/@cf/google/gemma-2b-it-lora
+  - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
+  - model: cloudflare/@cf/google/gemma-7b-it-lora
+  - model: cloudflare/@cf/ibm-granite/granite-4.0-h-micro
+  - model: cloudflare/@cf/meta-llama/llama-2-7b-chat-hf-lora
+  - model: cloudflare/@cf/meta/llama-3.1-8b-instruct-fp8
+  - model: cloudflare/@cf/meta/llama-3.2-1b-instruct
+  - model: cloudflare/@cf/meta/llama-3.2-3b-instruct
+  - model: cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast
+  - model: cloudflare/@cf/meta/llama-4-scout-17b-16e-instruct
+  - model: cloudflare/@cf/meta/llama-guard-3-8b
+  - model: cloudflare/@cf/mistral/mistral-7b-instruct-v0.2-lora
+  - model: cloudflare/@cf/mistralai/mistral-small-3.1-24b-instruct
+  - model: cloudflare/@cf/moondream/moondream3.1-9B-A2B
+  - model: cloudflare/@cf/nvidia/nemotron-3-120b-a12b
+  - model: cloudflare/@cf/qwen/qwen3-30b-a3b-fp8
+  - model: gemini/antigravity-preview-05-2026
+  - model: gemini/antigravity-preview-09-2026
+  - model: gemini/deep-research-max-preview-04-2026
+  - model: gemini/deep-research-preview-04-2026
+  - model: gemini/deep-research-pro-preview-12-2025
+  - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-robotics-er-2-preview
+  - model: gemini/gemma-4-26b-a4b-it
+  - model: gemini/gemma-4-31b-it
+  - model: zai/glm-4.7-flash
+  - model: zai/glm-4.5-flash
+  - model: zai/glm-4.6v-flash
+  - model: openrouter/dots-studio/dots-3-note-preview:free
+  - model: openrouter/google/gemma-4-26b-a4b-it:free
+  - model: openrouter/google/gemma-4-31b-it:free
+  - model: openrouter/inclusionai/ling-3.0-flash-sante:free
+  - model: openrouter/liquid/lfm-2.5-2.6b:free
+  - model: openrouter/nvidia/nemotron-3.5-content-safety:free
+  - model: openrouter/poolside/laguna-s-2.1:free
+  - model: openrouter/poolside/laguna-xs-2.1:free
+  - model: openrouter/stealth/space-bunny-alpha
+  - model: groq/allam-2-7b
+  - model: groq/meta-llama/llama-prompt-guard-2-22m
+  - model: groq/meta-llama/llama-prompt-guard-2-86m
+  - model: groq/openai/gpt-oss-safeguard-20b
+  - model: groq/qwen/qwen3.8-27b
+guardrails:
+  enabled: true
+  rules:
+  - name: model-facts
+    type: system_prompt
+    order: 0
+    system_prompt:
+      mode: decorator
+      content: You are {{gomodel.resolved_model}} working inside a client/agent/harness, e.g., Goose, OpenCode or Gptel on Emacs etc.

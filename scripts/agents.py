@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, List, Optional
 import yaml
 
 from providers import is_vm_excluded
-from sync_config import AGENTS, DOTFILES_DIR
+from sync_config import AGENTS, DOTFILES_DIR, WRITE_ORIGINAL_DIRS
 from sync import load_config, rule, C
 
 # --------------------------------------------------------------------------- #
@@ -46,16 +46,27 @@ from sync import load_config, rule, C
 
 DEFAULT_CONFIG = Path("config/config.yaml")
 
-OPENCODE_OUTPUT = Path("~/.config/opencode/opencode.jsonc").expanduser()
+# NOTE: deliberately NOT expanduser()ed here. A module-level expanduser() bakes
+# in the developer's real $HOME at import time, which makes monkeypatching HOME
+# in a test useless — the test suite then writes straight into ~/.config and
+# clobbers the user's live agent configs. Every user of these constants expands
+# at call time instead (see run_agents / sync_goose), so HOME is honoured.
+OPENCODE_OUTPUT = Path("~/.config/opencode/opencode.jsonc")
 
-GOOSE_OUTPUT = Path("~/.config/goose/custom_providers/gomodel.json").expanduser()
-GOOSE_CONFIG = Path("~/.config/goose/config.yaml").expanduser()
-GOOSE_SECRETS = Path("~/.config/goose/secrets.yaml").expanduser()
+GOOSE_OUTPUT = Path("~/.config/goose/custom_providers/gomodel.json")
+GOOSE_CONFIG = Path("~/.config/goose/config.yaml")
+GOOSE_SECRETS = Path("~/.config/goose/secrets.yaml")
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+
+# Qoder CLI keeps custom providers inside its single settings.json.
+QODER_OUTPUT = Path("~/.qoder/settings.json")
 
 GOOSE_PROVIDER_NAME = "gomodel"
 GOOSE_DISPLAY_NAME = "GoModel"
 GOOSE_BASE_URL = "http://localhost:8080/v1/chat/completions"
+# Root of the GoModel gateway (OpenAI-compatible), used by clients that append
+# the endpoint path themselves (Qoder's `baseUrl`).
+GOMODEL_BASE_URL = "http://localhost:8080/v1"
 GOMODEL_KEY_ENV = "GOMODEL_MASTER_KEY"
 # goose requires context_limit on every model entry (usize, no serde default).
 # Unknown per-model, so use goose's own default.
@@ -82,6 +93,12 @@ def _strip_jsonc(text: str) -> str:
                 continue
             if c == '"':
                 in_str = False
+                # A string is a meaningful token: without this, `last_meaningful`
+                # still holds the comma that separated the previous members, so the
+                # `]`/`}` closing a list/object whose LAST item is a string looks
+                # like a trailing comma — and the pop below would delete the
+                # string's closing quote, making the file unparseable.
+                last_meaningful = c
             i += 1
             continue
         if c == '"':
@@ -100,8 +117,9 @@ def _strip_jsonc(text: str) -> str:
             i += 2
             continue
         if c not in " \t\r\n":
-            # Drop a trailing comma right before } or ]
-            if c in "}]" and last_meaningful == ",":
+            # Drop a trailing comma right before } or ] (guarded on out[-1] so a
+            # pop can only ever remove the comma itself, never a quote).
+            if c in "}]" and last_meaningful == "," and out and out[-1] == ",":
                 out.pop()
             last_meaningful = c
             out.append(c)
@@ -140,6 +158,12 @@ def _backup_if_unparsed(output_path: Path, parsed) -> None:
     )
     try:
         backup.write_text(raw, encoding="utf-8")
+        # These files hold an API key and are normally 0600; a default-umask copy
+        # would make the secret group/world-readable.
+        try:
+            backup.chmod(output_path.stat().st_mode & 0o777)
+        except OSError:
+            backup.chmod(0o600)
         print(f"  ⚠️  Existing config failed to parse; backed up to {backup.name}")
     except OSError as e:
         print(f"  ⚠️  Could not back up unparseable config: {e}")
@@ -151,13 +175,19 @@ def datetime_stamp() -> str:
 
 
 def build_gomodel_provider(config: dict) -> Dict[str, Any]:
-    """Collect all models from all providers into a single GoModel provider."""
+    """Collect all models from all providers into a single GoModel provider.
+
+    Chat clients only: media providers (image/audio models, reached through
+    GoModel's passthrough API) and client-only providers are skipped, exactly as
+    in `collect_model_ids` — listing a model a chat client cannot call would
+    only produce a failing request.
+    """
     go_providers = config.get("providers", {})
     oc_models = {}
 
     # Real models from providers
     for prov_name, prov in go_providers.items():
-        if not isinstance(prov, dict):
+        if not isinstance(prov, dict) or is_vm_excluded(prov_name):
             continue
         for m in prov.get("models", []):
             mid = m.get("id") if isinstance(m, dict) else m
@@ -175,7 +205,7 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
         if not isinstance(vm, dict):
             continue
         source = vm.get("source", "")
-        if not source:
+        if not source or is_vm_excluded(source):
             continue
         oc_models[source] = {
             "id": source,
@@ -196,8 +226,34 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
     }
 
 
+def prepare_writable(path: Path) -> None:
+    """Make `path` a regular writable file before an in-place rewrite.
+
+    Guix Home materialises a dotfiles-managed config as a symlink into the
+    read-only /gnu/store. Opening such a link for writing raises OSError
+    errno 30 (EROFS), so drop the link and let the caller write a real file
+    in its place. `guix home reconfigure` reinstalls the managed link
+    whenever the user wants this file managed again.
+
+    Only a link we could NOT write through is replaced, so a user-owned link
+    (e.g. ~/.config/goose/skills -> ~/.agents/skills, which is writable) keeps
+    working, and so does a link into a directory that is writable.
+    """
+    if not path.is_symlink():
+        return
+    try:
+        os.stat(path)  # raises for a dangling link → nothing to preserve, replace it
+    except OSError:
+        path.unlink()
+        return
+    if os.access(path, os.W_OK):
+        return
+    path.unlink()
+
+
 def save_json(data: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    prepare_writable(path)
     with open(path, "w") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
@@ -357,6 +413,7 @@ def store_secret(secrets_path: Path, env_var: str, value: str, dry_run: bool = F
     config[env_var] = value
     if not dry_run:
         secrets_path.parent.mkdir(parents=True, exist_ok=True)
+        prepare_writable(secrets_path)
         with open(secrets_path, "w") as f:
             yaml.safe_dump(config, f, sort_keys=True, default_flow_style=False)
         print(f"  Stored {env_var} in {secrets_path} "
@@ -377,6 +434,7 @@ def set_default_model(goose_config_path: Path, model: str, dry_run: bool = False
 
     if not dry_run:
         goose_config_path.parent.mkdir(parents=True, exist_ok=True)
+        prepare_writable(goose_config_path)
         with open(goose_config_path, "w") as f:
             yaml.safe_dump(config, f, sort_keys=False, default_flow_style=False, width=1000)
     print(f"  GOOSE_PROVIDER={GOOSE_PROVIDER_NAME} GOOSE_MODEL={model} "
@@ -398,8 +456,8 @@ def sync_goose(config: dict, output_path: Path,
                             (default True; read from env or the project .env)
     """
     options = options or {}
-    goose_config_path = goose_config_path or GOOSE_CONFIG
-    secrets_path = secrets_path or GOOSE_SECRETS
+    goose_config_path = goose_config_path or GOOSE_CONFIG.expanduser()
+    secrets_path = secrets_path or GOOSE_SECRETS.expanduser()
     env_file = env_file or ENV_FILE
 
     models = collect_model_ids(config)
@@ -427,37 +485,118 @@ def sync_goose(config: dict, output_path: Path,
 # Registry
 # --------------------------------------------------------------------------- #
 
+# --------------------------------------------------------------------------- #
+# Qoder CLI agent
+# --------------------------------------------------------------------------- #
+
+QODER_PROVIDER_ID = "qoder-custom-00000000-llmf-isher-gomodel0"
+
+
+def sync_qoder(config: dict, output_path: Path,
+               options: Optional[Dict[str, Any]] = None,
+               dry_run: bool = False) -> str:
+    """Merge the GoModel gateway (and every discovered model) into Qoder's
+    own settings.json, under its `providers` custom-provider map.
+
+    Qoder has no separate provider file: custom OpenAI-compatible providers
+    live in ~/.qoder/settings.json as
+        "providers": { "qoder-custom-<uuid>": { baseUrl, apiKey, type,
+                       protocol, authType, displayName, model, models[] } }
+    We own exactly one key (QODER_PROVIDER_ID) and never touch the rest.
+    """
+    del options  # no qoder-specific options yet
+    settings = load_json(output_path)
+    _backup_if_unparsed(output_path, settings)
+    if settings is None:
+        settings = {}
+
+    models = collect_model_ids(config)
+    key = resolve_secret(GOMODEL_KEY_ENV, ENV_FILE)
+
+    entry = {
+        "baseUrl": GOMODEL_BASE_URL,
+        "apiKey": key,
+        "type": "openai-compatible",
+        "protocol": "openai",
+        "authType": "bearer",
+        "displayName": "GoModel",
+        "model": pick_default_model(models),
+        "models": [{"model": m, "displayName": m} for m in models],
+    }
+
+    providers = settings.get("providers")
+    if not isinstance(providers, dict):
+        providers = {}
+        settings["providers"] = {}
+    # Drop stale GoModel entries from earlier runs (our id, or ours by URL).
+    for stale in [k for k, v in providers.items()
+                  if isinstance(v, dict) and (k == QODER_PROVIDER_ID
+                  or v.get("baseUrl") == GOMODEL_BASE_URL)]:
+        del providers[stale]
+    providers[QODER_PROVIDER_ID] = entry
+
+    if dry_run:
+        return f"[DRY RUN] would write {output_path} ({len(models)} models)"
+
+    save_json(settings, output_path)
+    return f"{output_path} ({len(models)} models)"
+
+
+# --------------------------------------------------------------------------- #
+# Registry
+# --------------------------------------------------------------------------- #
+
 AGENT_SYNCERS: Dict[str, Callable[..., str]] = {
     "opencode": sync_opencode,
     "goose": sync_goose,
+    "qoder": sync_qoder,
 }
 
-AGENT_DEFAULT_OUTPUTS: Dict[str, Path] = {
-    "opencode": OPENCODE_OUTPUT,
-    "goose": GOOSE_OUTPUT,
-}
+def agent_default_output(name: str) -> Path:
+    """Default output path for an agent, resolved at CALL time.
+
+    Deliberately not a module-level dict of pre-expanded paths: an import-time
+    expanduser() pins whatever $HOME the test runner (or sync) happens to have,
+    and a frozen dict makes monkeypatching agents.GOOSE_OUTPUT useless. Both
+    mistakes let a test suite write straight into the developer's ~/.config.
+    """
+    defaults = {
+        "opencode": OPENCODE_OUTPUT,
+        "goose": GOOSE_OUTPUT,
+        "qoder": QODER_OUTPUT,
+    }
+    return defaults.get(name, Path(f"~/.config/{name}"))
 
 
 def resolve_output(path: Path) -> Path:
     """Map an agent config output into the Guix Home dotfiles directory.
 
-    DOTFILES_DIR set (e.g. "$DOTFILES") → DOTFILES_DIR/.config/<rel> —
-    the home-dotfiles service symlinks it back into ~/.config.  The relative
-    path under .config is preserved (e.g. opencode/opencode.jsonc,
-    goose/custom_providers/gomodel.json).  Unset/empty (or unresolvable env
-    var) returns the path unchanged.
+    DOTFILES_DIR set (e.g. "$DOTFILES") → the SAME path it has under $HOME, hung
+    off DOTFILES_DIR. That keeps every client's own layout: a config-home
+    dotfiles service links `dotfiles/<rel>` to `$HOME/<rel>`, so
+    ~/.config/goose/x.json → $DOTFILES/.config/goose/x.json and
+    ~/.qoder/settings.json → $DOTFILES/.qoder/settings.json. Anchoring on $HOME
+    (rather than hunting for a `.config` segment and keeping what follows) is what
+    stops a non-.config client being flattened somewhere nothing links back from.
+
+    A path NOT under $HOME — a test's fake home, or an explicit
+    `AGENTS[name]["output"]` — falls back to its first dot-directory, for the same
+    reason. Unset/unresolvable DOTFILES_DIR, or no dot-directory at all, returns
+    the path unchanged.
     """
     raw = os.path.expandvars(str(DOTFILES_DIR)).strip() if DOTFILES_DIR else ""
     if not raw or "$" in raw:
         return path
-    # Find the last .config/ segment and keep everything after it.
-    parts = list(path.expanduser().absolute().parts)
+    absolute = path.expanduser().absolute()
     try:
-        cfg_idx = len(parts) - 1 - parts[::-1].index(".config")
-        rel = Path(*parts[cfg_idx + 1:]) if cfg_idx + 1 < len(parts) else Path(path.name)
-    except (ValueError, IndexError):
-        rel = Path(path.name)
-    return Path(raw).expanduser() / ".config" / rel
+        return Path(raw).expanduser() / absolute.relative_to(Path.home())
+    except ValueError:
+        pass
+    parts = absolute.parts
+    for idx, part in enumerate(parts[1:], start=1):   # skip a bare "/" root
+        if part.startswith("."):
+            return Path(raw).expanduser() / Path(*parts[idx:])
+    return path
 
 
 def run_agents(config: dict, selected: Optional[List[str]] = None,
@@ -486,31 +625,38 @@ def run_agents(config: dict, selected: Optional[List[str]] = None,
         return {}
 
     results: Dict[str, str] = {}
-    for name, options in chosen.items():
+    for name, agent_options in chosen.items():
         syncer = AGENT_SYNCERS.get(name)
         if syncer is None:
             print(f"  ⚠️  Unknown agent '{name}' in AGENTS config, skipping.")
             continue
-        options = dict(options or {})
-        output = options.pop("output", None) or AGENT_DEFAULT_OUTPUTS.get(name)
-        output = Path(output).expanduser()
-        if options.pop("dotfiles", True):
-            # Guix-managed by default when DOTFILES_DIR is set; an agent can
-            # opt out with "dotfiles": False to write directly to ~/.config.
-            output = resolve_output(output)
-        print(f"\n  {C.BOLD}Agent: {name}{C.RESET} -> {output}")
-        try:
-            results[name] = syncer(config, output, options, dry_run=dry_run)
-            print(f"  {C.GREEN}✅ {name}:{C.RESET} {results[name]}")
-        except OSError as e:
-            hint = ""
-            if e.errno == 30:  # EROFS — read-only file system
-                hint = (" (path is read-only — e.g. a GNU store symlink managed"
-                        " by Guix home. Set 'output' in AGENTS['" + name +
-                        "'] or remove this agent from AGENTS.)")
-            print(f"  ❌ {name}: {e}{hint}")
-        except Exception as e:  # never let one broken agent crash the sync
-            print(f"  ❌ {name}: {type(e).__name__}: {e}")
+        # `options` MUST reach the syncer: AGENTS["goose"]["set_default"] /
+        # "store_secret" are read there. Dropping them silently re-enabled the
+        # secret store on every write and lost the default-model switch.
+        options = dict(agent_options or {})
+        output = Path(options.pop("output", None)
+                      or agent_default_output(name)).expanduser()
+        # Per-agent "dotfiles": False opts out of the Guix Home redirect.
+        outputs = [resolve_output(output)] if options.pop("dotfiles", True) else [output]
+        if WRITE_ORIGINAL_DIRS and output not in outputs:
+            # Dual-write: also drop the config at its real ~/.config path, so a
+            # client works immediately instead of waiting for a reconfigure.
+            outputs.append(output)
+
+        for out in outputs:
+            print(f"\n  {C.BOLD}Agent: {name}{C.RESET} -> {out}")
+            try:
+                results[name] = syncer(config, out, options, dry_run=dry_run)
+                print(f"  {C.GREEN}✅ {name}:{C.RESET} {results[name]}")
+            except OSError as e:
+                hint = ""
+                if e.errno == 30:  # EROFS — read-only file system
+                    hint = (" (path is read-only — e.g. a GNU store symlink managed"
+                            " by Guix home. Set 'output' in AGENTS['" + name +
+                            "'] or remove this agent from AGENTS.)")
+                print(f"  ❌ {name}: {e}{hint}")
+            except Exception as e:  # never let one broken agent crash the sync
+                print(f"  ❌ {name}: {type(e).__name__}: {e}")
     return results
 
 
@@ -537,9 +683,16 @@ def main() -> None:
         print(f"{'Agent':<12} {'Output'}")
         print(f"{'-'*12} {'-'*60}")
         for name in sorted(AGENT_SYNCERS):
-            cfg = AGENTS.get(name, {})
             status = "configured" if name in AGENTS else "available"
-            print(f"{name:<12} {AGENT_DEFAULT_OUTPUTS[name]}  [{status}]")
+            # Resolve the path the way run_agents will, per agent: an "output"
+            # override and a "dotfiles": False opt-out both change where the file
+            # actually lands, so printing the plain default would be a lie.
+            options = dict(AGENTS.get(name) or {})
+            out = Path(options.pop("output", None)
+                       or agent_default_output(name)).expanduser()
+            if options.pop("dotfiles", True):
+                out = resolve_output(out)
+            print(f"{name:<12} {out}  [{status}]")
         return
 
     config = load_config(args.config)

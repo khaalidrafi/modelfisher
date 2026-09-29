@@ -5,6 +5,9 @@
 probe_cache.json
 config/config.yaml
 config/.llmfisher_last_sync
+# Per-run outputs of the optional --discover pass (regenerated every run)
+config/discovery_report.json
+config/discovery_report.org
 
 # Python
 __pycache__/
