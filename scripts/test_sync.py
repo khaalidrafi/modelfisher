@@ -74,6 +74,9 @@ from agents import (
     sync_goose,
     resolve_secret,
     store_secret,
+    # qoder
+    sync_qoder,
+    QODER_PROVIDER_ID,
     # registry
     run_agents,
 )
@@ -828,6 +831,31 @@ class TestLoadJson:
         path.write_text("")
         assert load_json(path) is None
 
+    def test_string_as_last_array_item(self, tmp_path):
+        """Regression: the closer after a STRING must not eat that string's quote.
+
+        The trailing-comma strip used to decide "was the previous token a comma"
+        from a counter that strings never updated, so `[1, "x"]` looked like
+        `[1, "x",]`. The deleted quote makes the file unparseable, and load_json's
+        contract then says "back it up and rebuild" — which silently discards every
+        setting the user made by hand. Real clients hit this constantly: the args
+        arrays of an MCP server, a model list, a provider's `models`.
+        """
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"args": ["npx", "-y", "--isolated"],\n "n": [1, "x"]}')
+        assert load_json(path) == {"args": ["npx", "-y", "--isolated"], "n": [1, "x"]}
+
+    def test_string_as_last_object_member(self, tmp_path):
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"a": {"k": 1, "s": "v"}}')
+        assert load_json(path) == {"a": {"k": 1, "s": "v"}}
+
+    def test_real_trailing_comma_after_a_string_is_still_stripped(self, tmp_path):
+        """The fix must not disable the thing the strip was written for."""
+        path = tmp_path / "test.jsonc"
+        path.write_text('{"n": [1, "x",], "s": "v",}')
+        assert load_json(path) == {"n": [1, "x"], "s": "v"}
+
 
 # --------------------------------------------------------------------------- #
 # opencode_config_sync: end-to-end sync (data-loss regressions)
@@ -1380,6 +1408,46 @@ class TestBulkRetryHttp0:
         assert entry["model"] == {"id": "m1", "description": ""}
 
 
+def test_probed_models_written_once_on_resync(monkeypatch, tmp_path):
+    """A successful probe contributes once to provider and aggregate model lists."""
+    import argparse
+    import providers as sync_mod
+    from sync import load_config, save_config
+
+    models = [{"id": "m1", "description": "First"},
+              {"id": "m2", "description": "Second"}]
+    monkeypatch.setattr(sync_mod, "fetch_models", lambda *a, **k: models)
+    monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+    probe = MagicMock(return_value=ProbeResult(ProbeResult.OK, 200, ""))
+    monkeypatch.setattr(sync_mod, "probe_model", probe)
+    args = argparse.Namespace(
+        dry_run=False, api_key="test-key", timeout=5, retries=0, retry_sleep=0,
+        delay=0, cache_ttl=0, ignore_cache=False, cache_file=tmp_path / "cache.json",
+    )
+    prov = {"gomodel_type": "openai", "is_builtin": False,
+            "probe_url": "https://example.invalid/v1", "write_url": True,
+            "key_env": "GROQ_API_KEY"}
+    targets = [{"model": "groq/m1"}, {"model": "groq/m2"}]
+    config = {"providers": {"groq": {"models": models * 2}},
+              "virtual_models": [
+                  {"source": "free", "targets": [{"model": "other/keep"}] + targets * 2},
+                  {"source": "groq", "targets": targets * 2},
+              ]}
+    path = tmp_path / "config.yaml"
+    for _ in range(2):
+        probe.reset_mock()
+        tested, working, cached, _ = sync_mod.sync_provider(
+            "groq", prov, config, {"entries": {}}, args)
+        save_config(config, path)
+        config = load_config(path)
+        assert (tested, working, cached) == (2, 2, 0)
+        assert config["providers"]["groq"]["models"] == models
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert vms["free"]["targets"] == [{"model": "other/keep"}] + targets
+        assert vms["groq"]["targets"] == targets
+        assert [call.args[4] for call in probe.call_args_list] == ["m1", "m2"]
+
+
 # --------------------------------------------------------------------------- #
 # OpenRouter stealth + free VMs
 # --------------------------------------------------------------------------- #
@@ -1675,15 +1743,87 @@ class TestGooseSync:
         readonly_dir.chmod(0o755)
 
 
-class TestDotfilesRedirect:
-    def test_global_redirect_by_default(self, gomodel_config, tmp_path, monkeypatch):
-        """DOTFILES_DIR set → ALL agents write to DOTFILES_DIR/.config/<rel>."""
+class TestQoderSync:
+    """Qoder keeps custom providers INSIDE its settings.json, next to the user's
+    own settings — so the syncer owns one key and nothing else."""
+
+    def _existing(self, path):
+        """A settings.json shaped like the real one: a provider the user added by
+        hand, plus MCP servers whose string arrays are exactly what used to break
+        _strip_jsonc."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "permissions": {"trustDirectories": ["/home/me/a", "/home/me/b"]},
+            "mcpServers": {"playwright": {"command": "npx",
+                                          "args": ["-y", "--isolated", "--headless"]}},
+            "model": {"name": "qfmodel"},
+            "providers": {"qoder-custom-aaaa": {
+                "baseUrl": "https://tokenharbor.ai/v1", "apiKey": "th-secret",
+                "models": [{"model": "qwen:free"}]}},
+        }, indent=2))
+        return path
+
+    def test_merges_without_touching_anything_else(self, gomodel_config, tmp_path,
+                                                   monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / ".qoder" / "settings.json")
+        sync_qoder(gomodel_config, out, {})
+
+        after = json.loads(out.read_text())
+        assert after["permissions"]["trustDirectories"] == ["/home/me/a", "/home/me/b"]
+        assert after["model"] == {"name": "qfmodel"}      # active model untouched
+        assert after["mcpServers"]["playwright"]["args"] == ["-y", "--isolated", "--headless"]
+        # The user's own provider survives: only OUR stale entries get dropped.
+        assert after["providers"]["qoder-custom-aaaa"]["baseUrl"] == "https://tokenharbor.ai/v1"
+
+        entry = after["providers"][QODER_PROVIDER_ID]
+        assert entry["baseUrl"] == "http://localhost:8080/v1"
+        assert entry["type"] == "openai-compatible" and entry["authType"] == "bearer"
+        assert entry["model"] == "free"                    # the free VM by default
+        assert [m["model"] for m in entry["models"]] == ["groq/m1", "free"]
+
+    def test_a_previous_gomodel_entry_is_replaced_not_duplicated(
+            self, gomodel_config, tmp_path, monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / ".qoder" / "settings.json")
+        settings = json.loads(out.read_text())
+        settings["providers"]["qoder-custom-old"] = {
+            "baseUrl": "http://localhost:8080/v1", "models": []}
+        out.write_text(json.dumps(settings))
+
+        sync_qoder(gomodel_config, out, {})
+        providers = json.loads(out.read_text())["providers"]
+        assert list(providers) == ["qoder-custom-aaaa", QODER_PROVIDER_ID]
+
+    def test_dotfiles_opt_out_writes_only_the_real_path(
+            self, gomodel_config, tmp_path, monkeypatch):
+        """"dotfiles": False is the whole reason the key stays out of the repo.
+
+        Qoder has no {env:VAR} indirection for apiKey, so a redirected copy would
+        commit a live gateway key into the dotfiles git repo.
+        """
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        real = self._existing(tmp_path / "home" / ".qoder" / "settings.json")
         monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))
         monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
-        monkeypatch.setattr("agents.AGENT_DEFAULT_OUTPUTS", {
-            "opencode": tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc",
-            "goose": tmp_path / "home" / ".config" / "goose" / "gomodel.json",
-        })
+        monkeypatch.setattr("agents.QODER_OUTPUT", real)
+        monkeypatch.setattr("agents.AGENTS", {"qoder": {"dotfiles": False}})
+
+        run_agents(gomodel_config)
+        assert QODER_PROVIDER_ID in json.loads(real.read_text())["providers"]
+        assert not (tmp_path / "dotfiles" / ".qoder" / "settings.json").exists()
+
+
+class TestDotfilesRedirect:
+    def test_global_redirect_by_default(self, gomodel_config, tmp_path, monkeypatch):
+        """DOTFILES_DIR set → agents write DOTFILES_DIR/.config/<rel> (plus the
+        original ~/.config copy while WRITE_ORIGINAL_DIRS is on)."""
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        monkeypatch.setattr("agents.OPENCODE_OUTPUT",
+                            tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc")
+        monkeypatch.setattr("agents.GOOSE_OUTPUT",
+                            tmp_path / "home" / ".config" / "goose" / "gomodel.json")
         monkeypatch.setattr("agents.AGENTS",
                             {"opencode": {}, "goose": {"store_secret": False}})
         results = run_agents(gomodel_config)
@@ -1691,17 +1831,31 @@ class TestDotfilesRedirect:
         assert (tmp_path / "dotfiles" / ".config" / "goose" / "gomodel.json").exists()
         assert "opencode.jsonc" in results["opencode"]
         assert "gomodel.json" in results["goose"]
-        # nothing written to the home paths
+        # Dual-write is on: the live ~/.config copy is kept in step, so a client
+        # works without waiting for `guix home reconfigure`.
+        assert (tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc").exists()
+
+    def test_no_dual_write_keeps_redirect_exclusive(self, gomodel_config, tmp_path,
+                                                    monkeypatch):
+        """WRITE_ORIGINAL_DIRS off → the dotfiles tree is the only destination."""
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        monkeypatch.setattr("agents.WRITE_ORIGINAL_DIRS", False)
+        monkeypatch.setattr("agents.OPENCODE_OUTPUT",
+                            tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc")
+        monkeypatch.setattr("agents.AGENTS", {"opencode": {}})
+        run_agents(gomodel_config)
+        assert (tmp_path / "dotfiles" / ".config" / "opencode" / "opencode.jsonc").exists()
         assert not (tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc").exists()
 
     def test_per_agent_opt_out(self, gomodel_config, tmp_path, monkeypatch):
         """'dotfiles': False opts an agent out of the global redirect."""
         monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))
         monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
-        monkeypatch.setattr("agents.AGENT_DEFAULT_OUTPUTS", {
-            "opencode": tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc",
-            "goose": tmp_path / "home" / ".config" / "goose" / "gomodel.json",
-        })
+        monkeypatch.setattr("agents.OPENCODE_OUTPUT",
+                            tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc")
+        monkeypatch.setattr("agents.GOOSE_OUTPUT",
+                            tmp_path / "home" / ".config" / "goose" / "gomodel.json")
         monkeypatch.setattr("agents.AGENTS",
                             {"opencode": {},                     # redirected
                              "goose": {"dotfiles": False, "store_secret": False}})
@@ -1718,7 +1872,7 @@ class TestDotfilesRedirect:
         monkeypatch.setattr("agents.DOTFILES_DIR", "$UNSET_DOTFILES_VAR")
         monkeypatch.setattr("agents.AGENTS", {"goose": {"store_secret": False}})
         out = tmp_path / "home" / ".config" / "goose" / "gomodel.json"
-        monkeypatch.setattr("agents.AGENT_DEFAULT_OUTPUTS", {"goose": out})
+        monkeypatch.setattr("agents.GOOSE_OUTPUT", out)
         run_agents(gomodel_config)
         assert out.exists()
 
@@ -1737,6 +1891,71 @@ class TestDotfilesRedirect:
             Path("~/.config/goose/custom_providers/gomodel.json").expanduser())
         assert result == (tmp_path / ".config" / "goose" /
                           "custom_providers" / "gomodel.json")
+
+    def test_resolve_output_keeps_a_home_dotdir(self, tmp_path, monkeypatch):
+        """A client storing config in ~/.qoder maps to $DOTFILES/.qoder, NOT to
+        $DOTFILES/.config/settings.json.
+
+        The dotfiles service links `dotfiles/<rel>` to `$HOME/<rel>`, so the
+        mapping has to mirror the real path exactly. Flattening a non-.config client
+        into .config/ would write a file nothing links back — silently unmanaged.
+        """
+        from agents import resolve_output
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        assert (resolve_output(Path("~/.qoder/settings.json").expanduser())
+                == tmp_path / ".qoder" / "settings.json")
+
+    def test_resolve_output_leaves_a_path_outside_home(self, tmp_path, monkeypatch):
+        from agents import resolve_output
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        elsewhere = tmp_path.parent / "elsewhere" / "settings.json"
+        assert resolve_output(elsewhere) == elsewhere
+
+
+class TestStoreSymlinkWrites:
+    """Guix Home materialises agent configs as read-only GNU-store symlinks.
+
+    Writing through one raises OSError errno 30 (EROFS) / EACCES, which is what
+    broke Goose. save_json must unlink such a link and write a real file.
+    """
+
+    def _read_only_target(self, tmp_path, content="{\"old\": true}\n"):
+        store = tmp_path / "store"
+        store.mkdir()
+        target = store / "gomodel.json"
+        target.write_text(content)
+        target.chmod(0o444)
+        link = tmp_path / "config" / "gomodel.json"
+        link.parent.mkdir()
+        link.symlink_to(target)
+        return link, target
+
+    def test_save_json_replaces_read_only_store_link(self, tmp_path):
+        link, target = self._read_only_target(tmp_path)
+        save_json({"name": "gomodel", "models": [{"name": "free"}]}, link)
+        assert not link.is_symlink(), "store symlink must be unlinked, not written through"
+        assert link.is_file()
+        assert json.loads(link.read_text())["models"][0]["name"] == "free"
+        assert json.loads(target.read_text()) == {"old": True}, "store copy untouched"
+
+    def test_writable_symlink_is_preserved(self, tmp_path):
+        """A user-owned link to a writable file keeps pointing where it did."""
+        real = tmp_path / "real.json"
+        real.write_text("{}\n")
+        link = tmp_path / "link.json"
+        link.symlink_to(real)
+        save_json({"kept": True}, link)
+        assert link.is_symlink()
+        assert json.loads(real.read_text()) == {"kept": True}
+
+    def test_dangling_symlink_is_replaced(self, tmp_path):
+        link = tmp_path / "gone.json"
+        link.symlink_to(tmp_path / "nowhere.json")
+        save_json({"fresh": True}, link)
+        assert not link.is_symlink()
+        assert json.loads(link.read_text()) == {"fresh": True}
 
 
 class TestGooseSecretStorage:
@@ -2179,7 +2398,7 @@ class TestCliDispatcher:
         assert called == ["sync"]
 
 
-    def test_explicit_providers_bypasses_completed_state(self, monkeypatch):
+    def test_explicit_providers_bypasses_completed_state(self, monkeypatch, tmp_path):
         """Explicit --providers must not skip if provider is in _sync_state.completed."""
         import sync
         from unittest.mock import MagicMock
@@ -2187,12 +2406,17 @@ class TestCliDispatcher:
         
         test_args = MagicMock()
         test_args.config = Path("fake.yaml")
-        test_args.cache_file = MagicMock()
-        test_args.cache_file.exists.return_value = False
+        # A path of its own, so this test can never read or write the real
+        # probe_cache.json in the project root (that made the whole suite
+        # order-dependent).
+        test_args.cache_file = tmp_path / "cache.json"
         test_args.cross_only = False
         test_args.benchmarks = False
         test_args.agents = False
         test_args.list_providers = False
+        # Every listing flag needs an explicit False: a MagicMock attribute is
+        # truthy, and an accidental truthy one would run the live TypeSafe check.
+        test_args.list_typesafe = False
         test_args.providers = "groq"
         test_args.all = False
         test_args.start_over = False
@@ -2200,13 +2424,19 @@ class TestCliDispatcher:
         test_args.no_benchmarks = True
         test_args.no_agents = True
         test_args.dry_run = True
+        # MagicMock attributes are truthy: without this the test would launch the
+        # optional AI discovery phase (live HTTP + Jev calls).
+        test_args.discover = False
+        test_args.discover_apply = False
+        test_args.discover_verify = False
+        test_args.discover_limit = 0
         
         monkeypatch.setattr(sync, "parse_args", lambda: test_args)
         monkeypatch.setattr(sync, "load_config", lambda p: {})
         
         called_providers = []
         import providers
-        monkeypatch.setattr(providers, "resolve_all_providers", lambda: {"groq": {"gomodel_type": "groq", "is_builtin": True, "probe_url": "u", "write_url": False, "key_env": "K"}})
+        monkeypatch.setattr(providers, "resolve_all_providers", lambda extra=None: {"groq": {"gomodel_type": "groq", "is_builtin": True, "probe_url": "u", "write_url": False, "key_env": "K"}})
         monkeypatch.setattr(providers, "load_cache", lambda p: {"_sync_state": {"target_providers": ["groq"], "completed": ["groq"]}})
         monkeypatch.setattr(providers, "sync_provider", lambda name, prov, cfg, cache, args: (called_providers.append(name) or (1, 1, 0, [])))
         monkeypatch.setattr(providers, "bulk_retry_http0", lambda *a: None)
@@ -2216,6 +2446,240 @@ class TestCliDispatcher:
         
         sync.main()
         assert called_providers == ["groq"]
+
+
+@pytest.fixture(autouse=True)
+def _no_docker_in_this_offline_suite(monkeypatch):
+    """Module-wide: an unstubbed reload attempt is a bug, not a side effect.
+
+    This host has a real /var/run/docker.sock and a running gateway, so a test
+    that reached the code un-stubbed would `--reload` the live gateway mid-run.
+    Tests that mean to exercise the reload replace `sync.reload_gateway`
+    themselves — a test's own monkeypatch lands after this fixture, so it wins.
+    """
+    import sync
+
+    def guarded(*a, **kw):
+        raise AssertionError("an offline test tried to reload a real gateway")
+
+    monkeypatch.setattr(sync, "reload_gateway", guarded)
+
+
+# Bound at import time, before the guard above replaces the module attribute: this
+# is how the tests that *drive* the reload reach the real code. They always pass
+# `api=`, so the real function runs against a table of replies and no socket opens.
+import sync as _sync_module
+REAL_RELOAD = _sync_module.reload_gateway
+
+
+# --------------------------------------------------------------------------- #
+# Gateway auto-reload (scripts/sync.py → reload_gateway)
+#
+# All offline: the Docker API is a table of replies, so no socket is opened and
+# no container is touched. What the tests hold the code to is the *sequence*
+# (find the container → create the exec → start it → read its exit code) and the
+# rule that a reload that cannot run must cost the sync nothing but a line.
+# --------------------------------------------------------------------------- #
+
+def frame(stream: int, text: str) -> bytes:
+    """One Docker exec-stream frame: 1 byte stream type, 3 padding bytes, then a
+    4-byte big-endian length. A real gateway reply comes back like this."""
+    raw = text.encode()
+    return bytes([stream, 0, 0, 0]) + len(raw).to_bytes(4, "big") + raw
+
+
+GATEWAY_CONTAINER = [{"Id": "abc123def", "Names": ["/llmfisher-gomodel-1"],
+                      "State": "running"}]
+
+
+def docker_api(replies):
+    """A stand-in for the Docker socket API.
+
+    `replies` maps (method, path prefix) to a status or a (status, body) pair, in
+    the order given, so a test spells out exactly the conversation it expects.
+    Every call is recorded — the record is what proves an exec was created *and*
+    started, not merely requested.
+    """
+    calls = []
+
+    def call(method, path, body=None):
+        calls.append((method, path, body))
+        for (m, prefix), reply in replies:
+            if method == m and path.startswith(prefix):
+                return reply if isinstance(reply, tuple) else (200, reply)
+        return 404, {"message": f"nothing staged for {method} {path}"}
+
+    return call, calls
+
+
+class TestGatewayReload:
+    def test_the_running_gateway_is_asked_to_reload_its_own_config(self, capsys):
+        """The whole documented sequence, and the gateway's own log line reaches
+        the user: `providers=7` is the observable proof that the file it just
+        read is the file the sync wrote."""
+        reload_gateway = REAL_RELOAD      # the guard stubs the module attribute
+
+        api, calls = docker_api([
+            (("GET", "/containers/json"), GATEWAY_CONTAINER),
+            (("POST", "/containers/abc123def/exec"), (201, {"Id": "exec1"})),
+            (("POST", "/exec/exec1/start"),
+             (200, frame(1, "config file loaded path=config/config.yaml providers=7\n")
+                   + frame(2, "reload requested (pid 1)\n"))),
+            (("GET", "/exec/exec1/json"), {"ExitCode": 0}),
+        ])
+        assert reload_gateway(api=api) is True
+        assert [(m, p) for m, p, _ in calls] == [
+            ("GET", "/containers/json"),
+            ("POST", "/containers/abc123def/exec"),
+            ("POST", "/exec/exec1/start"),
+            ("GET", "/exec/exec1/json"),
+        ]
+        # The command is the one from the docs, run inside the container — and no
+        # working directory is sent, because `--reload` resolves the pid file
+        # relative to CWD and Docker starts an exec in the container's own
+        # (which for this image is /app, where ./data/gomodel.pid lives).
+        exec_body = calls[1][2]
+        assert exec_body["Cmd"] == ["/gomodel", "--reload"]
+        assert "WorkingDir" not in exec_body
+        assert exec_body["AttachStderr"] is True
+        out = capsys.readouterr().out
+        assert "providers=7" in out          # stdout frame
+        assert "reload requested" in out     # stderr frame, both kept
+
+    def test_a_nonzero_exit_says_the_gateway_kept_the_config_it_was_running(self, capsys):
+        """`--reload` validates the file first and fails the command rather than
+        swapping in a bad config (docs), so a non-zero exit is a statement about
+        *this* config.yaml — and the sync still succeeded."""
+        reload_gateway = REAL_RELOAD      # the guard stubs the module attribute
+
+        api, _ = docker_api([
+            (("GET", "/containers/json"), GATEWAY_CONTAINER),
+            (("POST", "/containers/abc123def/exec"), (201, {"Id": "exec2"})),
+            (("POST", "/exec/exec2/start"), (200, frame(2, "parse error: line 12\n"))),
+            (("GET", "/exec/exec2/json"), {"ExitCode": 1}),
+        ])
+        assert reload_gateway(api=api) is False
+        out = capsys.readouterr().out
+        assert "kept" in out and "parse error" in out
+
+    def test_a_container_that_is_not_the_gateway_is_left_alone(self, capsys):
+        """Name matching is the only way to find the container from inside
+        another one, so a wrong match must never exec into a stranger."""
+        reload_gateway = REAL_RELOAD      # the guard stubs the module attribute
+
+        api, calls = docker_api([
+            (("GET", "/containers/json"),
+             [{"Id": "zzz", "Names": ["/llmfisher-llmfisher-run-1"], "State": "running"}]),
+        ])
+        assert reload_gateway(api=api) is False
+        assert len(calls) == 1                     # no exec was ever attempted
+        assert "docker exec" in capsys.readouterr().out   # names the manual command
+
+    def test_a_transport_failure_costs_one_line_and_nothing_else(self, capsys):
+        """The socket can be there and still refuse us (permissions, a daemon
+        restart mid-sync). A sync that wrote a good config.yaml must not turn
+        into a failure because the reload could not be delivered."""
+        reload_gateway = REAL_RELOAD      # the guard stubs the module attribute
+
+        def boom(method, path, body=None):
+            raise OSError("connection refused")
+
+        assert reload_gateway(api=boom) is False
+        assert "not reloaded" in capsys.readouterr().out
+
+    def test_a_http_error_from_the_api_is_named_not_dumped(self, capsys):
+        reload_gateway = REAL_RELOAD      # the guard stubs the module attribute
+
+        api, _ = docker_api([
+            (("GET", "/containers/json"), GATEWAY_CONTAINER),
+            (("POST", "/containers/abc123def/exec"),
+             (404, {"message": "No such container: abc123def"})),
+        ])
+        assert reload_gateway(api=api) is False
+        assert "No such container" in capsys.readouterr().out
+
+    def test_a_socket_that_is_not_there_says_so_and_names_the_command(self, capsys, tmp_path):
+        """The host-shell case: no socket in reach, so the only honest output is
+        the command to type where Docker does live."""
+        reload_gateway = REAL_RELOAD      # the guard stubs the module attribute
+
+        settings = {"socket": str(tmp_path / "nope.sock"), "container": "gomodel",
+                    "command": ["/gomodel", "--reload"], "timeout": 5}
+        assert reload_gateway(settings=settings) is False
+        out = capsys.readouterr().out
+        assert "nope.sock" in out and "docker exec" in out
+
+    def test_the_frames_are_unwrapped_and_an_unframed_stream_survives(self):
+        from sync import _demux
+
+        assert _demux(frame(1, "hello") + frame(2, "!")) == "hello!"
+        # A Tty/plain stream carries no header. Guessing "no frames" and handing
+        # back the text is what keeps a log line from turning into binary noise.
+        assert _demux(frame(1, "ok") + b"tail") == "ok"
+        assert _demux(b"plain text with no header") == "plain text with no header"
+        assert _demux(b"") == ""
+
+    def test_the_reload_settings_are_registry_data_read_at_call_time(self, monkeypatch):
+        """`GATEWAY_RELOAD` in sync_config.py overrides only what it names — the
+        same convention as TYPESAFE/DISCOVERY — and an older sync_config.py
+        without the block still gets working defaults."""
+        import sync_config
+        from sync import DEFAULT_RELOAD, reload_settings
+
+        shipped = reload_settings()
+        assert shipped["command"] == ["/gomodel", "--reload"]
+        assert shipped["container"] == "gomodel"
+
+        monkeypatch.setattr(sync_config, "GATEWAY_RELOAD",
+                            {"container": "other-gateway"}, raising=False)
+        merged = reload_settings()
+        assert merged["container"] == "other-gateway"
+        assert merged["socket"] == DEFAULT_RELOAD["socket"]
+
+        monkeypatch.setattr(sync_config, "GATEWAY_RELOAD", None, raising=False)
+        assert reload_settings() == DEFAULT_RELOAD
+
+    def test_a_dry_run_writes_nothing_so_it_reloads_nothing(self, monkeypatch):
+        from types import SimpleNamespace
+        import sync
+
+        hits = []
+        monkeypatch.setattr(sync, "reload_gateway", lambda **kw: hits.append(kw))
+        sync.reload_after_write(SimpleNamespace(dry_run=True, no_reload=False))
+        sync.reload_after_write(SimpleNamespace(dry_run=False, no_reload=True))
+        assert len(hits) == 0        # neither path may touch the socket
+
+    def test_every_write_path_is_followed_by_a_reload(self, monkeypatch, tmp_path):
+        """The invariant is per-write-path, not per-flag: `--cross-only` and
+        `--benchmarks` both rewrite config.yaml and both `return` before the main
+        summary, so each carries its own reload. The order matters — a reload
+        that ran before the write would re-read the file it is meant to notice."""
+        import sync
+
+        events = []
+        monkeypatch.setattr(sync, "save_config",
+                            lambda cfg, path, header_lines=None: events.append("write"))
+        monkeypatch.setattr(sync, "reload_gateway",
+                            lambda **kw: events.append("reload") or True)
+        # The two paths' domain calls, stubbed: this test is about the write
+        # sequence, not about VMs or benchmarks.
+        import providers, benchmarks
+        monkeypatch.setattr(providers, "remove_empty_providers", lambda cfg: [])
+        monkeypatch.setattr(providers, "build_cross_provider_vms", lambda cfg: 2)
+        monkeypatch.setattr(benchmarks, "run_benchmarks",
+                            lambda cfg, path, dry_run=False: {"aa-coding": 3})
+        monkeypatch.setattr(sync, "load_config", lambda p: {})
+
+        real_parse_args = sync.parse_args       # the loop replaces it each round
+        for flag in ("cross_only", "benchmarks"):
+            events.clear()
+            argv = [f"--{flag.replace('_', '-')}",
+                    "--cache-file", str(tmp_path / "cache.json"),
+                    "--config", str(tmp_path / "config.yaml")]
+            args = real_parse_args(argv)
+            monkeypatch.setattr(sync, "parse_args", lambda: args)
+            sync.main()
+            assert events == ["write", "reload"], flag
 
 
 if __name__ == "__main__":

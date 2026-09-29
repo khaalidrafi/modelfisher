@@ -25,14 +25,32 @@ COMMANDS = {
     "sync": "sync",
     "agents": "agents",
     "benchmarks": "benchmarks",
+    "image": "images",
+    "discover-login": "discovery",
+}
+
+# Shorthand: `llmfisher discover [args]` == `llmfisher sync --discover [args]`.
+# The AI layer is opt-in, so it gets its own verb rather than a default.
+ALIASES = {
+    "discover": ("sync", ["--discover"]),
 }
 
 USAGE = """usage: llmfisher <command> [args...]
 
 commands:
   sync        full sync (providers + cross-provider VMs + benchmarks + agents)
+  discover    sync + the OPTIONAL AI discovery pass (free providers/campaigns
+              beyond sync_config.py; needs the Jev key in TYPESAFE["api_key_env"])
+              extra tiers: --discover-agent reads one docs page per candidate,
+              --discover-official re-checks each find on the vendor's own site
   agents      agent config sync only
   benchmarks  benchmark sync only
+  image       generate an image with a campaign media model (e.g. Hy Image),
+              through the gateway's passthrough route
+  discover-login
+              open a sign-in page in llmfisher's OWN browser profile, once, so
+              discovery can read freebies that sit behind a login (opt-in; the
+              default sync never touches a browser identity)
 
 run 'llmfisher <command> --help' for per-command options.
 `uv run llmfisher <command>`, `uv run <command>` and the standalone
@@ -50,17 +68,25 @@ def main() -> None:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE)
         return
-    command = argv[0]
+    command, extra = argv[0], []
+    if command in ALIASES:
+        command, extra = ALIASES[command]
     if command not in COMMANDS:
         print(f"Unknown command: {command}\n")
         print(USAGE)
         sys.exit(1)
-    sys.argv = [f"llmfisher {command}"] + argv[1:]
+    sys.argv = [f"llmfisher {command}"] + extra + argv[1:]
     _run(COMMANDS[command])
 
 
 def sync_main() -> None:
     sys.argv = ["sync"] + sys.argv[1:]
+    _run("sync")
+
+
+def discover_main() -> None:
+    """`llmfisher discover` / `uv run discover`: sync plus the optional AI pass."""
+    sys.argv = ["sync", "--discover"] + sys.argv[1:]
     _run("sync")
 
 
@@ -72,6 +98,18 @@ def agents_main() -> None:
 def benchmarks_main() -> None:
     sys.argv = ["benchmarks"] + sys.argv[1:]
     _run("benchmarks")
+
+
+def image_main() -> None:
+    """`llmfisher image` / `uv run image`: one-shot image generation."""
+    sys.argv = ["image"] + sys.argv[1:]
+    _run("images")
+
+
+def discover_login_main() -> None:
+    """`llmfisher discover-login` / `uv run discover-login`: one-time sign-in."""
+    sys.argv = ["discover-login"] + sys.argv[1:]
+    _run("discovery")
 
 
 if __name__ == "__main__":
