@@ -36,7 +36,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import yaml
 
-from providers import is_vm_excluded
+from providers import is_vm_excluded, is_image_model, IMAGE_SUFFIX
 from sync_config import AGENTS, DOTFILES_DIR, WRITE_ORIGINAL_DIRS
 from sync import load_config, rule, C
 
@@ -180,7 +180,8 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
     Chat clients only: media providers (image/audio models, reached through
     GoModel's passthrough API) and client-only providers are skipped, exactly as
     in `collect_model_ids` — listing a model a chat client cannot call would
-    only produce a failing request.
+    only produce a failing request. Image-generation models and every `-image`
+    pool are skipped for the same reason: they live on /v1/images/generations.
     """
     go_providers = config.get("providers", {})
     oc_models = {}
@@ -192,6 +193,8 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
         for m in prov.get("models", []):
             mid = m.get("id") if isinstance(m, dict) else m
             if not mid:
+                continue
+            if isinstance(m, dict) and is_image_model(m):
                 continue
             # openrouter/free is a special router — already has provider prefix
             full_id = f"{prov_name}/{mid}" if not mid.startswith(f"{prov_name}/") else mid
@@ -206,6 +209,8 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
             continue
         source = vm.get("source", "")
         if not source or is_vm_excluded(source):
+            continue
+        if str(source).endswith(IMAGE_SUFFIX):
             continue
         oc_models[source] = {
             "id": source,
@@ -316,6 +321,13 @@ def collect_model_ids(config: dict) -> List[str]:
 
     Client-only providers (no-probe, e.g. opencode) and their VMs are
     excluded — those models only work inside their own client.
+
+    So are image-generation models and every `-image` pool: a chat client sends
+    /v1/chat/completions, and GoModel routes a generator on /v1/images/generations
+    only, so naming one here is a list whose first call fails. (`-image` is a
+    name test, so a provider literally named `<x>-image` that also chats would be
+    skipped with its pools — the naming convention says generator, and gmi-image
+    follows it.)
     """
     models: List[str] = []
     seen = set()
@@ -327,6 +339,8 @@ def collect_model_ids(config: dict) -> List[str]:
             mid = m.get("id") if isinstance(m, dict) else m
             if not mid:
                 continue
+            if isinstance(m, dict) and is_image_model(m):
+                continue
             full = str(mid) if str(mid).startswith(f"{prov_name}/") else f"{prov_name}/{mid}"
             if full not in seen:
                 seen.add(full)
@@ -337,6 +351,8 @@ def collect_model_ids(config: dict) -> List[str]:
             continue
         source = vm.get("source", "")
         if not source or source in seen or is_vm_excluded(source):
+            continue
+        if str(source).endswith(IMAGE_SUFFIX):
             continue
         seen.add(source)
         models.append(source)

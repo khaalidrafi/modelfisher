@@ -1,7 +1,9 @@
 # GoModel config.yaml
-# Last auto-updated (cross-provider): 2026-09-29T03:59:37.344201
-# Cross-provider virtual models: 6
-# Auto-managed by sync.py --cross-only
+# Last auto-updated (sync.py): 2026-09-29T05:19:46.072401
+# Providers synced: navyai
+# Cross-provider virtual models: 5
+# Image-generation pools: 30 model(s)
+# Auto-managed by sync.py
 providers:
   cloudflare:
     type: openai
@@ -55,6 +57,56 @@ providers:
       description: QwQ is the reasoning model of the Qwen series. Compared with conventional instruction-tuned models, QwQ, which is capable of thinking and reasoning, can achieve significantly enhanced performance in downstream tasks, especially hard problems. QwQ-32B is the medium-sized reasoning model, which is capable of achieving competitive performance against state-of-the-art reasoning models, e.g., DeepSeek-R1, o1-mini.
     - id: '@cf/zai-org/glm-4.7-flash'
       description: GLM-4.7-Flash is a fast and efficient multilingual text generation model with a 131,072 token context window. Optimized for dialogue, instruction-following, and multi-turn tool calling across 100+ languages.
+    - id: '@cf/black-forest-labs/flux-1-schnell'
+      description: 'FLUX.1 [schnell] is a 12 billion parameter rectified flow transformer capable of generating images from text descriptions. '
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/black-forest-labs/flux-2-dev'
+      description: FLUX.2 [dev] is an image model from Black Forest Labs where you can generate highly realistic and detailed images, with multi-reference support.
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/black-forest-labs/flux-2-klein-4b'
+      description: FLUX.2 [klein] is an ultra-fast, distilled image model. It unifies image generation and editing in a single model, delivering state-of-the-art quality enabling interactive workflows, real-time previews, and latency-critical applications.
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/black-forest-labs/flux-2-klein-9b'
+      description: FLUX.2 [klein] 9B is a 9 billion parameter model that can generate images from text descriptions and supports multi-reference editing capabilities.
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/bytedance/stable-diffusion-xl-lightning'
+      description: SDXL-Lightning is a lightning-fast text-to-image generation model. It can generate high-quality 1024px images in a few steps.
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/leonardo/lucid-origin'
+      description: "Lucid Origin from Leonardo.AI is their most adaptable and prompt-responsive model to date. Whether you're generating images with sharp graphic design, stunning full-HD renders, or highly specific creative direction, it adheres closely to your prompts, renders text with accuracy, and supports a wide array of visual styles and aesthetics \u2013 from stylized concept art to crisp product mockups.\n"
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/leonardo/phoenix-1.0'
+      description: Phoenix 1.0 is a model by Leonardo.Ai that generates images with exceptional prompt adherence and coherent text.
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/lykon/dreamshaper-8-lcm'
+      description: Stable Diffusion model that has been fine-tuned to be better at photorealism without sacrificing range.
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/runwayml/stable-diffusion-v1-5-inpainting'
+      description: Stable Diffusion Inpainting is a latent text-to-image diffusion model capable of generating photo-realistic images given any text input, with the extra capability of inpainting the pictures by using a mask.
+      metadata:
+        modes:
+        - image_generation
+    - id: '@cf/stabilityai/stable-diffusion-xl-base-1.0'
+      description: Diffusion-based text-to-image generative model by Stability AI. Generates and modify images based on text prompts.
+      metadata:
+        modes:
+        - image_generation
     base_url: https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1
   gemini:
     type: gemini
@@ -64,12 +116,8 @@ providers:
       description: Preview release of Antigravity Agent (05-2026)
     - id: antigravity-preview-09-2026
       description: Preview release of Antigravity Agent (09-2026)
-    - id: deep-research-max-preview-04-2026
-      description: Preview release (April 21st, 2026) of Deep Research Max
-    - id: deep-research-preview-04-2026
-      description: Preview release (April 21th, 2026) of Deep Research
-    - id: deep-research-pro-preview-12-2025
-      description: Preview release (December 12th, 2025) of Deep Research Pro
+    - id: antigravity-preview-latest
+      description: Latest preview release of Antigravity Agent
     - id: gemini-2.5-flash
       description: Stable version of Gemini 2.5 Flash, our mid-size multimodal model that supports up to 1 million tokens, released in June of 2025.
     - id: gemini-3-flash-preview
@@ -78,22 +126,49 @@ providers:
       description: Gemini 3.1 Flash Lite
     - id: gemini-3.1-flash-lite-preview
       description: Gemini 3.1 Flash Lite Preview
-    - id: gemini-3.5-flash
-      description: Gemini 3.5 Flash
     - id: gemini-3.5-flash-lite
       description: Gemini 3.5 Flash Lite
-    - id: gemini-3.6-flash
-      description: Gemini 3.6 Flash
-    - id: gemini-3.7-flash
-      description: Gemini 3.7 Flash
-    - id: gemini-3.8-flash
-      description: Gemini 3.8 Flash
+    - id: gemini-flash-lite-latest
+      description: Latest release of Gemini Flash-Lite
     - id: gemini-robotics-er-2-preview
       description: Gemini Robotics-ER 2 Preview
     - id: gemma-4-26b-a4b-it
       description: Gemma 4 26B A4B IT
-    - id: gemma-4-31b-it
-      description: Gemma 4 31B IT
+    - id: gemini-2.5-flash-image
+      description: Gemini 2.5 Flash Preview Image
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-3-pro-image
+      description: Gemini 3 Pro Image
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-3-pro-image-preview
+      description: Gemini 3 Pro Image Preview
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-3.1-flash-image
+      description: Gemini 3.1 Flash Image.
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-3.1-flash-image-preview
+      description: Gemini 3.1 Flash Image Preview.
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-3.1-flash-lite-image
+      description: Gemini 3.1 Flash Lite Image.
+      metadata:
+        modes:
+        - image_generation
+    - id: nano-banana-pro-preview
+      description: Gemini 3 Pro Image Preview
+      metadata:
+        modes:
+        - image_generation
   groq:
     type: groq
     api_key: ${GROQ_API_KEY}
@@ -120,7 +195,11 @@ providers:
       description: ''
     - id: ling-3.0-flash-fin-free
       description: ''
+    - id: longcat-2.5-preview-free
+      description: ''
     - id: mimo-v2.5-free
+      description: ''
+    - id: mimo-v2.6-flash-free
       description: ''
     - id: muse-spark-1.2-contributor-free
       description: ''
@@ -129,6 +208,8 @@ providers:
     - id: nemotron-3-ultra-free
       description: ''
     - id: nemotron-3.5-lightning-free
+      description: ''
+    - id: space-bunny-free
       description: ''
     base_url: https://opencode.ai/zen/v1
   zai:
@@ -153,8 +234,6 @@ providers:
       description: "Gemma 4 26B A4B IT is an instruction-tuned Mixture-of-Experts (MoE) model from Google DeepMind. Despite 25.2B total parameters, only 3.8B activate per token during inference \u2014 delivering near-31B quality at..."
     - id: google/gemma-4-31b-it:free
       description: Gemma 4 31B Instruct is Google DeepMind's 30.7B dense multimodal model supporting text and image input with text output. Features a 256K token context window, configurable thinking/reasoning mode, native function...
-    - id: inclusionai/ling-3.0-flash-fin:free
-      description: Ling 3.0 Flash Fin is a finance-focused mixture-of-experts model from InclusionAI, built on Ling 3.0 Flash with 5.1B active parameters out of 124B total. It is designed for real-world investment...
     - id: inclusionai/ling-3.0-flash-sante:free
       description: Ling 3.0 Flash Sante is a health and medicine-focused mixture-of-experts model from InclusionAI, built on Ling 3.0 Flash with 5.1B active parameters out of 124B total. It is designed for...
     - id: liquid/lfm-2.5-2.6b:free
@@ -183,8 +262,6 @@ providers:
       description: Inkling Small is an open-weight multimodal mixture-of-experts model from Thinking Machines Lab, with 12B active parameters out of 276B total. It is positioned as the smaller, more efficient member of...
     - id: thinkingmachines/inkling:free
       description: Inkling is an open-weight multimodal mixture-of-experts model from Thinking Machines Lab, with 41B active parameters out of 975B total. It is designed for general-purpose reasoning, coding, agentic and tool-use systems,...
-    - id: z-ai/glm-5.2:free
-      description: GLM 5.2 is a large-scale reasoning model from Z.ai. It supports text input and output with a 1M-token context window, and is suited for long-horizon agent workflows, project-level software engineering,...
   gmi-image:
     type: openai
     api_key: ${GMI_API_KEY}
@@ -195,18 +272,110 @@ providers:
         modes:
         - image_generation
     base_url: https://console.gmicloud.ai/api/v1/ie/requestqueue/apikey
+  bai:
+    type: openai
+    api_key: ${BAI_API_KEY}
+    models:
+    - id: gpt-image-2
+      description: ''
+      metadata:
+        modes:
+        - image_generation
+    base_url: https://api.b.ai/v1
+  navyai:
+    type: openai
+    api_key: ${NAVYAI_API_KEY}
+    models:
+    - id: flux
+      description: 'Text-to-image generation and image editing with Flux 2 [klein] 4B Base from Black Forest Labs. Enhanced realism, crisper text rendering within images, and native editing capabilities. Send up to 3 images (jpeg/ png/ webp) to use for image editing or as references.
+
+
+        Optional parameters:
+
+        - Set aspect ratio. Select from (16:9, 4:3, 1:1, 3:4, 9:16). It is set to 4:3 aspect ratio as default.'
+      metadata:
+        modes:
+        - image_generation
+    - id: flux.1-schnell
+      description: ''
+      metadata:
+        modes:
+        - image_generation
+    - id: flux.2-klein
+      description: 'Text-to-image generation and image editing with Flux 2 [klein] 4B Base from Black Forest Labs. Enhanced realism, crisper text rendering within images, and native editing capabilities. Send up to 3 images (jpeg/ png/ webp) to use for image editing or as references.
+
+
+        Optional parameters:
+
+        - Set aspect ratio. Select from (16:9, 4:3, 1:1, 3:4, 9:16). It is set to 4:3 aspect ratio as default.'
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-2.5-flash-image
+      description: Gemini 2.5 Flash Image, a.k.a. "Nano Banana," is now generally available. It is a state of the art image generation model with contextual understanding. It is capable of image generation,...
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-3-pro-image
+      description: "Nano Banana Pro is Google\u2019s most advanced image-generation and editing model, built on Gemini 3 Pro. It extends the original Nano Banana with significantly improved multimodal reasoning, real-world grounding, and..."
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-3.1-flash-image
+      description: "Gemini 3.1 Flash Image, a.k.a. \"Nano Banana 2,\" is Google\u2019s latest state of the art image generation and editing model, delivering Pro-level visual quality at Flash speed. It combines advanced..."
+      metadata:
+        modes:
+        - image_generation
+    - id: gemini-3.1-flash-lite-image
+      description: Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image) is Google's fastest, most cost-efficient Gemini image model, built for high-velocity developer pipelines and rapid-fire visual exploration. It delivers text-to-image generation...
+      metadata:
+        modes:
+        - image_generation
+    - id: gpt-image-1.5
+      description: "OpenAI's frontier image generation model in ChatGPT as of December 2025, offering exceptional prompt adherence, world knowledge, precise edits, facial preservation, level of detail, and overall quality with improved latency/generation times. It supports editing, restyling, and combining images attached to the latest user query. For a conversational image generation and editing experience\n\nOptional Parameters:\nSet aspect ratio, with options 3:2, 1:1 and 2:3. \nSet quality to low, medium and high. Default is set to high.\nEnable use mask by toggling it on or by typing 'use_mask' in the prompt. This option is turned off by default.\nDisable high fidelity by toggling it off or by typing 'use_high_fidelity'. This option is turned on by default."
+      metadata:
+        modes:
+        - image_generation
+    - id: gpt-image-2
+      description: "OpenAI\u2019s state-of-the-art image generation model as of April 21, 2026, designed for fast, high-quality image generation and editing with strong prompt adherence and flexible image sizes. It supports generating, editing, restyling, and combining images attached to the latest user query.\n\nOptional Parameters:\n\nSet aspect ratio, with options 3:2, 1:1, and 2:3.\nSet quality to low, medium, and high.\nEnable use mask by toggling it on or by typing use_mask in the prompt. This option is turned off by default."
+      metadata:
+        modes:
+        - image_generation
+    - id: nano-banana-2
+      description: 'Google''s latest image model combines Pro-level intelligence with lightning-fast generation. It features advanced world knowledge, precise text rendering, strong subject consistency, and 4K production-ready outputs.
+
+
+        This bot supports optional parameters for additional customization.'
+      metadata:
+        modes:
+        - image_generation
+    - id: p-image
+      description: ''
+      metadata:
+        modes:
+        - image_generation
+    - id: z-image
+      description: 'Super-fast endpoint for Z-Image Turbo, hosted by fal.ai. Excels at portrait photos and realistic images.
+
+
+        Notes:
+
+        Bot does not accept attachment.
+
+
+        Optional parameters:
+
+        - Set aspect ratio. Select from (16:9, 4:3, 1:1, 3:4, 9:16). It is set to 4:3 aspect ratio as default.'
+      metadata:
+        modes:
+        - image_generation
+    base_url: https://api.navy/v1
 virtual_models:
 - source: free
   description: All free chat models from all providers
   strategy: failover
   targets:
-  - model: gemini/gemini-3.8-flash
-  - model: gemini/gemini-3.7-flash
-  - model: gemini/gemini-3.5-flash
-  - model: gemini/gemini-3.6-flash
-  - model: openrouter/z-ai/glm-5.2:free
   - model: cloudflare/@cf/qwen/qwen3.8-27b
-  - model: openrouter/inclusionai/ling-3.0-flash-fin:free
   - model: openrouter/thinkingmachines/inkling-small:free
   - model: openrouter/thinkingmachines/inkling:free
   - model: gemini/gemini-3.5-flash-lite
@@ -218,7 +387,7 @@ virtual_models:
   - model: openrouter/nvidia/nemotron-3.5-lightning:free
   - model: cloudflare/@cf/openai/gpt-oss-20b
   - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
-  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: groq/qwen/qwen3.8-27b
   - model: gemini/gemini-3-flash-preview
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
   - model: gemini/gemini-2.5-flash
@@ -246,16 +415,15 @@ virtual_models:
   - model: cloudflare/@cf/qwen/qwen3-30b-a3b-fp8
   - model: gemini/antigravity-preview-05-2026
   - model: gemini/antigravity-preview-09-2026
-  - model: gemini/deep-research-max-preview-04-2026
-  - model: gemini/deep-research-preview-04-2026
-  - model: gemini/deep-research-pro-preview-12-2025
+  - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
-  - model: gemini/gemma-4-31b-it
-  - model: zai/glm-4.7-flash
-  - model: zai/glm-4.5-flash
-  - model: zai/glm-4.6v-flash
+  - model: groq/allam-2-7b
+  - model: groq/meta-llama/llama-prompt-guard-2-22m
+  - model: groq/meta-llama/llama-prompt-guard-2-86m
+  - model: groq/openai/gpt-oss-safeguard-20b
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -264,12 +432,11 @@ virtual_models:
   - model: openrouter/nvidia/nemotron-3.5-content-safety:free
   - model: openrouter/poolside/laguna-s-2.1:free
   - model: openrouter/poolside/laguna-xs-2.1:free
+  - model: openrouter/qwen/qwen3.8-27b:free
   - model: openrouter/stealth/space-bunny-alpha
-  - model: groq/allam-2-7b
-  - model: groq/meta-llama/llama-prompt-guard-2-22m
-  - model: groq/meta-llama/llama-prompt-guard-2-86m
-  - model: groq/openai/gpt-oss-safeguard-20b
-  - model: groq/qwen/qwen3.8-27b
+  - model: zai/glm-4.7-flash
+  - model: zai/glm-4.5-flash
+  - model: zai/glm-4.6v-flash
 - source: cloudflare
   description: All working cloudflare models
   strategy: failover
@@ -302,23 +469,17 @@ virtual_models:
   description: All working gemini models
   strategy: failover
   targets:
-  - model: gemini/gemini-3.8-flash
-  - model: gemini/gemini-3.7-flash
-  - model: gemini/gemini-3.5-flash
-  - model: gemini/gemini-3.6-flash
   - model: gemini/gemini-3.5-flash-lite
   - model: gemini/gemini-3.1-flash-lite-preview
   - model: gemini/gemini-3-flash-preview
   - model: gemini/gemini-2.5-flash
   - model: gemini/antigravity-preview-05-2026
   - model: gemini/antigravity-preview-09-2026
-  - model: gemini/deep-research-max-preview-04-2026
-  - model: gemini/deep-research-preview-04-2026
-  - model: gemini/deep-research-pro-preview-12-2025
+  - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
-  - model: gemini/gemma-4-31b-it
 - source: groq
   description: All working groq models
   strategy: failover
@@ -334,13 +495,16 @@ virtual_models:
   description: All opencode models (client-only, unprobed)
   strategy: failover
   targets:
-  - model: opencode/ling-3.0-flash-fin-free
   - model: opencode/nemotron-3.5-lightning-free
-  - model: opencode/mimo-v2.5-free
   - model: opencode/jev-1.13-free
+  - model: opencode/ling-3.0-flash-fin-free
+  - model: opencode/longcat-2.5-preview-free
+  - model: opencode/mimo-v2.5-free
+  - model: opencode/mimo-v2.6-flash-free
   - model: opencode/muse-spark-1.2-contributor-free
   - model: opencode/muse-spark-1.3-contributor-free
   - model: opencode/nemotron-3-ultra-free
+  - model: opencode/space-bunny-free
 - source: zai
   description: All working zai models
   strategy: failover
@@ -350,33 +514,33 @@ virtual_models:
   - model: zai/glm-4.6v-flash
 - source: gemma-4-26b-a4b-it
   description: '[cross-provider] gemma-4-26b-a4b-it across cloudflare, gemini, openrouter'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
   - model: gemini/gemma-4-26b-a4b-it
   - model: openrouter/google/gemma-4-26b-a4b-it:free
 - source: gpt-oss-120b
   description: '[cross-provider] gpt-oss-120b across cloudflare, groq'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/openai/gpt-oss-120b
   - model: groq/openai/gpt-oss-120b
 - source: gpt-oss-20b
   description: '[cross-provider] gpt-oss-20b across cloudflare, groq'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/openai/gpt-oss-20b
   - model: groq/openai/gpt-oss-20b
 - source: qwen3.8-27b
   description: '[cross-provider] qwen3.8-27b across cloudflare, groq, openrouter'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: groq/qwen/qwen3.8-27b
   - model: openrouter/qwen/qwen3.8-27b:free
 - source: glm-4.7-flash
   description: '[cross-provider] glm-4.7-flash across cloudflare, zai'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
   - model: zai/glm-4.7-flash
@@ -384,9 +548,7 @@ virtual_models:
   description: All working openrouter models
   strategy: failover
   targets:
-  - model: openrouter/z-ai/glm-5.2:free
   - model: openrouter/qwen/qwen3.8-27b:free
-  - model: openrouter/inclusionai/ling-3.0-flash-fin:free
   - model: openrouter/thinkingmachines/inkling-small:free
   - model: openrouter/thinkingmachines/inkling:free
   - model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
@@ -404,46 +566,190 @@ virtual_models:
   - model: openrouter/poolside/laguna-s-2.1:free
   - model: openrouter/poolside/laguna-xs-2.1:free
   - model: openrouter/stealth/space-bunny-alpha
-- source: gemma-4-31b-it
-  description: '[cross-provider] gemma-4-31b-it across gemini, openrouter'
-  strategy: round_robin
-  targets:
-  - model: gemini/gemma-4-31b-it
-  - model: openrouter/google/gemma-4-31b-it:free
-- source: aa-intelligence-multimodal
-  description: "Ranked by aa-intelligence \u2014 multimodal models only (3 models)"
-  strategy: failover
-  targets:
-  - model: openrouter/thinkingmachines/inkling-small:free
-  - model: openrouter/thinkingmachines/inkling:free
-  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
-- source: aa-coding-multimodal
-  description: "Ranked by aa-coding \u2014 multimodal models only (3 models)"
-  strategy: failover
-  targets:
-  - model: openrouter/thinkingmachines/inkling-small:free
-  - model: openrouter/thinkingmachines/inkling:free
-  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
 - source: multimodal
   description: Models supporting multimodal (image) input
   strategy: failover
   targets:
+  - model: cloudflare/@cf/qwen/qwen3.8-27b
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
   - model: groq/qwen/qwen3.8-27b
+  - model: gemini/gemini-2.5-flash
+  - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
+  - model: cloudflare/@cf/meta/llama-4-scout-17b-16e-instruct
+  - model: cloudflare/@cf/moondream/moondream3.1-9B-A2B
+  - model: openrouter/dots-studio/dots-3-note-preview:free
+  - model: openrouter/google/gemma-4-26b-a4b-it:free
+  - model: openrouter/google/gemma-4-31b-it:free
+  - model: openrouter/nvidia/nemotron-3.5-content-safety:free
+  - model: openrouter/openrouter/free
+  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: openrouter/stealth/space-bunny-alpha
+  - model: zai/glm-4.6v-flash
+- source: free-image
+  description: All image-generation models from all providers
+  strategy: round_robin
+  targets:
+  - model: bai/gpt-image-2
+  - model: cloudflare/@cf/black-forest-labs/flux-1-schnell
+  - model: cloudflare/@cf/black-forest-labs/flux-2-dev
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-4b
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-9b
+  - model: cloudflare/@cf/bytedance/stable-diffusion-xl-lightning
+  - model: cloudflare/@cf/leonardo/lucid-origin
+  - model: cloudflare/@cf/leonardo/phoenix-1.0
+  - model: cloudflare/@cf/lykon/dreamshaper-8-lcm
+  - model: cloudflare/@cf/runwayml/stable-diffusion-v1-5-inpainting
+  - model: cloudflare/@cf/stabilityai/stable-diffusion-xl-base-1.0
+  - model: gemini/gemini-2.5-flash-image
+  - model: gemini/gemini-3-pro-image
+  - model: gemini/gemini-3-pro-image-preview
+  - model: gemini/gemini-3.1-flash-image
+  - model: gemini/gemini-3.1-flash-image-preview
+  - model: gemini/gemini-3.1-flash-lite-image
+  - model: gemini/nano-banana-pro-preview
+  - model: navyai/flux
+  - model: navyai/flux.1-schnell
+  - model: navyai/flux.2-klein
+  - model: navyai/gemini-2.5-flash-image
+  - model: navyai/gemini-3-pro-image
+  - model: navyai/gemini-3.1-flash-image
+  - model: navyai/gemini-3.1-flash-lite-image
+  - model: navyai/gpt-image-1.5
+  - model: navyai/gpt-image-2
+  - model: navyai/nano-banana-2
+  - model: navyai/p-image
+  - model: navyai/z-image
+- source: bai-image
+  description: All image-generation models of bai
+  strategy: round_robin
+  targets:
+  - model: bai/gpt-image-2
+- source: cloudflare-image
+  description: All image-generation models of cloudflare
+  strategy: round_robin
+  targets:
+  - model: cloudflare/@cf/black-forest-labs/flux-1-schnell
+  - model: cloudflare/@cf/black-forest-labs/flux-2-dev
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-4b
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-9b
+  - model: cloudflare/@cf/bytedance/stable-diffusion-xl-lightning
+  - model: cloudflare/@cf/leonardo/lucid-origin
+  - model: cloudflare/@cf/leonardo/phoenix-1.0
+  - model: cloudflare/@cf/lykon/dreamshaper-8-lcm
+  - model: cloudflare/@cf/runwayml/stable-diffusion-v1-5-inpainting
+  - model: cloudflare/@cf/stabilityai/stable-diffusion-xl-base-1.0
+- source: gemini-image
+  description: All image-generation models of gemini
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-2.5-flash-image
+  - model: gemini/gemini-3-pro-image
+  - model: gemini/gemini-3-pro-image-preview
+  - model: gemini/gemini-3.1-flash-image
+  - model: gemini/gemini-3.1-flash-image-preview
+  - model: gemini/gemini-3.1-flash-lite-image
+  - model: gemini/nano-banana-pro-preview
+- source: navyai-image
+  description: All image-generation models of navyai
+  strategy: round_robin
+  targets:
+  - model: navyai/flux
+  - model: navyai/flux.1-schnell
+  - model: navyai/flux.2-klein
+  - model: navyai/gemini-2.5-flash-image
+  - model: navyai/gemini-3-pro-image
+  - model: navyai/gemini-3.1-flash-image
+  - model: navyai/gemini-3.1-flash-lite-image
+  - model: navyai/gpt-image-1.5
+  - model: navyai/gpt-image-2
+  - model: navyai/nano-banana-2
+  - model: navyai/p-image
+  - model: navyai/z-image
+- source: multimodal-image
+  description: "multimodal \u2014 image-generation models"
+  strategy: round_robin
+  targets:
+  - model: cloudflare/@cf/black-forest-labs/flux-1-schnell
+  - model: cloudflare/@cf/black-forest-labs/flux-2-dev
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-4b
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-9b
+  - model: cloudflare/@cf/bytedance/stable-diffusion-xl-lightning
+  - model: cloudflare/@cf/leonardo/lucid-origin
+  - model: cloudflare/@cf/leonardo/phoenix-1.0
+  - model: cloudflare/@cf/lykon/dreamshaper-8-lcm
+  - model: cloudflare/@cf/runwayml/stable-diffusion-v1-5-inpainting
+  - model: cloudflare/@cf/stabilityai/stable-diffusion-xl-base-1.0
+  - model: gemini/gemini-2.5-flash-image
+  - model: gemini/gemini-3-pro-image
+  - model: gemini/gemini-3-pro-image-preview
+  - model: gemini/gemini-3.1-flash-image
+  - model: gemini/gemini-3.1-flash-image-preview
+  - model: gemini/gemini-3.1-flash-lite-image
+  - model: gemini/nano-banana-pro-preview
+- source: aa-intelligence-image
+  description: "aa-intelligence \u2014 image-generation models"
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-2.5-flash-image
+  - model: gemini/gemini-3-pro-image
+  - model: gemini/gemini-3-pro-image-preview
+  - model: gemini/gemini-3.1-flash-image
+  - model: gemini/gemini-3.1-flash-image-preview
+  - model: gemini/gemini-3.1-flash-lite-image
+  - model: gemini/nano-banana-pro-preview
+  - model: cloudflare/@cf/black-forest-labs/flux-1-schnell
+  - model: cloudflare/@cf/black-forest-labs/flux-2-dev
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-4b
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-9b
+  - model: cloudflare/@cf/bytedance/stable-diffusion-xl-lightning
+  - model: cloudflare/@cf/leonardo/lucid-origin
+  - model: cloudflare/@cf/leonardo/phoenix-1.0
+  - model: cloudflare/@cf/lykon/dreamshaper-8-lcm
+  - model: cloudflare/@cf/runwayml/stable-diffusion-v1-5-inpainting
+  - model: cloudflare/@cf/stabilityai/stable-diffusion-xl-base-1.0
+- source: aa-coding-image
+  description: "aa-coding \u2014 image-generation models"
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-2.5-flash-image
+  - model: gemini/gemini-3-pro-image
+  - model: gemini/gemini-3-pro-image-preview
+  - model: gemini/gemini-3.1-flash-image
+  - model: gemini/gemini-3.1-flash-image-preview
+  - model: gemini/gemini-3.1-flash-lite-image
+  - model: gemini/nano-banana-pro-preview
+  - model: cloudflare/@cf/black-forest-labs/flux-1-schnell
+  - model: cloudflare/@cf/black-forest-labs/flux-2-dev
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-4b
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-9b
+  - model: cloudflare/@cf/bytedance/stable-diffusion-xl-lightning
+  - model: cloudflare/@cf/leonardo/lucid-origin
+  - model: cloudflare/@cf/leonardo/phoenix-1.0
+  - model: cloudflare/@cf/lykon/dreamshaper-8-lcm
+  - model: cloudflare/@cf/runwayml/stable-diffusion-v1-5-inpainting
+  - model: cloudflare/@cf/stabilityai/stable-diffusion-xl-base-1.0
+- source: aa-intelligence-multimodal-image
+  description: "aa-intelligence-multimodal \u2014 image-generation models"
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-2.5-flash-image
+  - model: gemini/gemini-3-pro-image
+  - model: gemini/gemini-3-pro-image-preview
+  - model: gemini/gemini-3.1-flash-image
+  - model: gemini/gemini-3.1-flash-image-preview
+  - model: gemini/gemini-3.1-flash-lite-image
+  - model: gemini/nano-banana-pro-preview
 - source: aa-intelligence
-  description: Ranked by AA intelligence (24 models) + 50 from 'free'
+  description: Ranked by AA intelligence (18 models) + 48 from 'free'
   strategy: failover
   targets:
-  - model: gemini/gemini-3.8-flash
-  - model: gemini/gemini-3.7-flash
-  - model: gemini/gemini-3.6-flash
   - model: qwen3.8-27b
-  - model: openrouter/z-ai/glm-5.2:free
-  - model: gemini/gemini-3.5-flash
   - model: openrouter/thinkingmachines/inkling-small:free
   - model: gemini/gemini-3-flash-preview
   - model: openrouter/thinkingmachines/inkling:free
   - model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
-  - model: openrouter/inclusionai/ling-3.0-flash-fin:free
   - model: gemini/gemini-3.5-flash-lite
   - model: gemini/gemini-3.1-flash-lite-preview
   - model: glm-4.7-flash
@@ -460,7 +766,7 @@ virtual_models:
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: cloudflare/@cf/openai/gpt-oss-120b
   - model: cloudflare/@cf/openai/gpt-oss-20b
-  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: groq/qwen/qwen3.8-27b
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
   - model: groq/openai/gpt-oss-120b
   - model: groq/openai/gpt-oss-20b
@@ -483,16 +789,15 @@ virtual_models:
   - model: cloudflare/@cf/qwen/qwen3-30b-a3b-fp8
   - model: gemini/antigravity-preview-05-2026
   - model: gemini/antigravity-preview-09-2026
-  - model: gemini/deep-research-max-preview-04-2026
-  - model: gemini/deep-research-preview-04-2026
-  - model: gemini/deep-research-pro-preview-12-2025
+  - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
-  - model: gemini/gemma-4-31b-it
-  - model: zai/glm-4.7-flash
-  - model: zai/glm-4.5-flash
-  - model: zai/glm-4.6v-flash
+  - model: groq/allam-2-7b
+  - model: groq/meta-llama/llama-prompt-guard-2-22m
+  - model: groq/meta-llama/llama-prompt-guard-2-86m
+  - model: groq/openai/gpt-oss-safeguard-20b
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -501,23 +806,16 @@ virtual_models:
   - model: openrouter/nvidia/nemotron-3.5-content-safety:free
   - model: openrouter/poolside/laguna-s-2.1:free
   - model: openrouter/poolside/laguna-xs-2.1:free
+  - model: openrouter/qwen/qwen3.8-27b:free
   - model: openrouter/stealth/space-bunny-alpha
-  - model: groq/allam-2-7b
-  - model: groq/meta-llama/llama-prompt-guard-2-22m
-  - model: groq/meta-llama/llama-prompt-guard-2-86m
-  - model: groq/openai/gpt-oss-safeguard-20b
-  - model: groq/qwen/qwen3.8-27b
+  - model: zai/glm-4.7-flash
+  - model: zai/glm-4.5-flash
+  - model: zai/glm-4.6v-flash
 - source: aa-coding
-  description: Ranked by AA coding (18 models) + 55 from 'free'
+  description: Ranked by AA coding (12 models) + 53 from 'free'
   strategy: failover
   targets:
-  - model: gemini/gemini-3.8-flash
-  - model: gemini/gemini-3.7-flash
-  - model: gemini/gemini-3.5-flash
-  - model: gemini/gemini-3.6-flash
-  - model: openrouter/z-ai/glm-5.2:free
   - model: qwen3.8-27b
-  - model: openrouter/inclusionai/ling-3.0-flash-fin:free
   - model: openrouter/thinkingmachines/inkling-small:free
   - model: openrouter/thinkingmachines/inkling:free
   - model: gemini/gemini-3.5-flash-lite
@@ -532,7 +830,7 @@ virtual_models:
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: cloudflare/@cf/openai/gpt-oss-120b
   - model: cloudflare/@cf/openai/gpt-oss-20b
-  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: groq/qwen/qwen3.8-27b
   - model: gemini/gemini-3-flash-preview
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
   - model: gemini/gemini-2.5-flash
@@ -560,16 +858,15 @@ virtual_models:
   - model: cloudflare/@cf/qwen/qwen3-30b-a3b-fp8
   - model: gemini/antigravity-preview-05-2026
   - model: gemini/antigravity-preview-09-2026
-  - model: gemini/deep-research-max-preview-04-2026
-  - model: gemini/deep-research-preview-04-2026
-  - model: gemini/deep-research-pro-preview-12-2025
+  - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
-  - model: gemini/gemma-4-31b-it
-  - model: zai/glm-4.7-flash
-  - model: zai/glm-4.5-flash
-  - model: zai/glm-4.6v-flash
+  - model: groq/allam-2-7b
+  - model: groq/meta-llama/llama-prompt-guard-2-22m
+  - model: groq/meta-llama/llama-prompt-guard-2-86m
+  - model: groq/openai/gpt-oss-safeguard-20b
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -578,12 +875,56 @@ virtual_models:
   - model: openrouter/nvidia/nemotron-3.5-content-safety:free
   - model: openrouter/poolside/laguna-s-2.1:free
   - model: openrouter/poolside/laguna-xs-2.1:free
+  - model: openrouter/qwen/qwen3.8-27b:free
   - model: openrouter/stealth/space-bunny-alpha
-  - model: groq/allam-2-7b
-  - model: groq/meta-llama/llama-prompt-guard-2-22m
-  - model: groq/meta-llama/llama-prompt-guard-2-86m
-  - model: groq/openai/gpt-oss-safeguard-20b
-  - model: groq/qwen/qwen3.8-27b
+  - model: zai/glm-4.7-flash
+  - model: zai/glm-4.5-flash
+  - model: zai/glm-4.6v-flash
+- source: aa-intelligence-multimodal
+  description: "Ranked by aa-intelligence \u2014 multimodal models only (4 models)"
+  strategy: failover
+  targets:
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: gemini/gemini-2.5-flash
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+- source: aa-coding-multimodal
+  description: "Ranked by aa-coding \u2014 multimodal models only (3 models)"
+  strategy: failover
+  targets:
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+- source: gpt-image-2-image
+  description: '[cross-provider] gpt-image-2 across bai, navyai (image generation)'
+  strategy: round_robin
+  targets:
+  - model: bai/gpt-image-2
+  - model: navyai/gpt-image-2
+- source: gemini-2.5-flash-image-image
+  description: '[cross-provider] gemini-2.5-flash-image across gemini, navyai (image generation)'
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-2.5-flash-image
+  - model: navyai/gemini-2.5-flash-image
+- source: gemini-3-pro-image-image
+  description: '[cross-provider] gemini-3-pro-image across gemini, navyai (image generation)'
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-3-pro-image
+  - model: navyai/gemini-3-pro-image
+- source: gemini-3.1-flash-image-image
+  description: '[cross-provider] gemini-3.1-flash-image across gemini, navyai (image generation)'
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-3.1-flash-image
+  - model: navyai/gemini-3.1-flash-image
+- source: gemini-3.1-flash-lite-image-image
+  description: '[cross-provider] gemini-3.1-flash-lite-image across gemini, navyai (image generation)'
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-3.1-flash-lite-image
+  - model: navyai/gemini-3.1-flash-lite-image
 guardrails:
   enabled: true
   rules:
@@ -593,3 +934,9 @@ guardrails:
     system_prompt:
       mode: decorator
       content: You are {{gomodel.resolved_model}} working inside a client/agent/harness, e.g., Goose, OpenCode or Gptel on Emacs etc.
+  - name: expand-model-tags
+    type: tag_replace
+    order: 1
+    config:
+      roles:
+      - system

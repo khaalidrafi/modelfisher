@@ -12,9 +12,9 @@ LLMFisher is a "fisherman" that catches all **working models** in a user's API s
 | `benchmarks.py` | Benchmark domain: sync (Artificial Analysis, etc.). Field mappings live here. | ❌ No |
 | `agents.py` | Agent domain: config sync for all clients (opencode, goose, ...) — registry + per-agent syncers. | ❌ No |
 | `discovery.py` | **Optional** AI domain: fish for free providers/campaigns beyond `PROVIDERS`, using Jev for the judgments. Never loaded by a plain `sync`. | ❌ No |
-| `images.py` | Media domain: the `llmfisher image` CLI — draws with a campaign media model through GoModel's passthrough route. Reads URLs, keys, models and expiry out of the registry. | ❌ No |
+| `images.py` | Media domain: the `llmfisher image` CLI — two routes from one command: a caught generator on GoModel's `/v1/images/generations` (`--target free-image`), or a campaign media provider on the `/p/{provider}/…` passthrough. Reads URLs, keys, models and expiry out of the registry and `config.yaml`. | ❌ No |
 
-**Output:** `config/config.yaml` (GoModel config) + `probe_cache.json` (probe results + resume state). The optional discovery pass writes `config/discovery_report.org` (the leads, as a human-readable TODO list — where to sign up and what to export) plus `config/discovery_report.json`; only `--discover-apply` additionally persists finds to `config/discovered_providers.json` (merged into the provider registry by every sync).
+**Output:** `config/config.yaml` (GoModel config) + `probe_cache.json` (probe results + resume state). The optional discovery pass writes `discovery_report.org` **at the project root** (the leads, as a human-readable TODO list — where to claim the key and which page states the offer) plus `config/discovery_report.json`; only `--discover-apply` additionally persists finds to `config/discovered_providers.json` (merged into the provider registry by every sync).
 
 ## Development Environment
 
@@ -137,15 +137,136 @@ The Emacs half lives outside this repo, in `$DOTFILES/.emacs.d/personal/hy-image
 (see "Recent Session Learnings" below): same passthrough, asynchronous, plus a
 gptel tool.
 
+## Image-generation models: detection, `-image` pools, the images endpoint
+
+Until this feature llmfisher caught *chat* models only, and a generator was
+reachable solely by hand-declaring a media provider and calling it through the
+passthrough above. Provider listings do report generators — Gemini lists
+`gemini-3-pro-image`, Cloudflare lists `@cf/.../flux-1-schnell`, a proxy lists
+`gpt-image-2` — so the sync now sees them too. Three rules hold it together, and
+`scripts/test_image_models.py` (69 tests) is their spec.
+
+**1. Detection reads *output* capability, never input.** `is_image_model()` asks
+one question: does this model emit images? A model that *accepts* images is a
+vision chat model and belongs in the `multimodal` VM — the two are one substring
+apart, which is why both shapes stay in every test. Evidence order:
+`metadata.modes` (what a user declares in `sync_config.py`) → the provider's own
+`output_modalities` → the endpoint list (`supported_endpoint_types` containing
+`image-generation`, the OpenAI endpoint's own name) → a name read, and the name
+read lives in the three fetchers, *not* in the predicate: a declared
+`output_modalities: ["text"]` on a model called `image-captioner` must win.
+`_fetch_gemini` needs the name read because the native listing carries no modality
+field at all; `_fetch_cloudflare` reads `task`'s **right-hand side**
+(`Text-to-Image` generates, `Image-to-Text` is chat) rather than matching
+"image"; `name_says_image_generation()` matches a known generator family
+(`imagen`, `flux`, `cogview`, `dall-e`, `hy-image`, …) or an `image`/`img` token
+followed only by qualifiers (`-preview`, `-2`, `-exp`).
+
+**2. A generator leaves the chat pipeline entirely.** `split_models()` is the one
+gate: `filter_chat()` drops `is_image_model()` entries first, so a generator is
+never probed (the only probe for a generator *is* a real draw, which costs the
+picture), never a chat-VM target, never in `free`/per-provider/cross-provider/
+benchmark pools, and never in a client's model list. Both `sync_provider` flows
+that fetch a listing (`probed`, `no-probe`) add the generators to
+`providers.<name>.models` with `model_config_entry()` stamping
+`metadata.modes: ["image_generation"]` — the field that makes `/v1/models`
+advertise it as an image model instead of a chat one — while `vm_models` stays
+chat-only. A provider whose *only* catches are generators gets no `<name>` VM and
+is dropped from `free`. `gmi-image` (a declared media provider) is unchanged:
+passthrough, never pooled, because `is_media()` → `is_vm_excluded()`.
+
+**3. Every pool gets an `-image` sibling, and nothing without the suffix holds a
+generator.** `build_image_vms(config)` runs once after benchmarks (sync step 3b)
+and reads only the finished `config.yaml`, mirroring `build_cross_provider_vms`.
+It runs on every path that can create or rewrite a pool, so no pool is ever left
+without its sibling: the main sync, `--cross-only`, `sync --benchmarks`, and
+`benchmarks.py`'s own CLI.
+Rule: a VM named `X` gets `X-image` holding the generators of the providers `X`
+draws from — `free-image`, `<provider>-image`, `multimodal-image`,
+`aa-intelligence-image`, `aa-coding-image`, … Pools named after a model family
+(the `[cross-provider]` ones) are the exception and are rebuilt from the families
+that **two or more providers serve as generators** (normalizing ids exactly the
+way the chat builder does), because copying a chat family's provider set onto an
+image pool would name flux `gpt-oss-120b-image` — a pool that says something
+false. Naming consequence to expect: a family already called
+`gemini-2.5-flash-image` yields `gemini-2.5-flash-image-image`; the suffix is the
+invariant, not cosmetics, so a second one is never invented for looks. A pool with
+no generators is not created, and a sibling whose generators disappeared is
+pruned — but never a name matching a declared provider (`gmi-image` is a
+provider, not a pool). **Strategy is `round_robin`, not `failover`**, including
+for benchmark siblings (which inherit the *provider set*, never a ranking — AA
+scores no image model here): GoModel's own image docs say the images endpoints
+have no failover, no guardrails and no response cache, and that modes/categories
+"drive dashboard grouping only — routing never blocks on them". So a generator in
+a chat pool would be forwarded to `/v1/chat/completions` by the gateway without
+complaint; **the only guard is the one llmfisher builds**, and it is checked, not
+just enforced: `image_pool_violations()` runs at the top of `save_config`
+— the one write choke point — and prints an `invariant broken` list naming each
+offender rather than trusting any builder.
+
+**Endpoint and CLI.** `POST {gateway}/v1/images/generations` with an OpenAI-shaped
+body (`model`, `prompt`, plus any provider field forwarded verbatim; no `stream`
+— the docs answer 400 for it). A **virtual model name works on this route**, so
+`--target free-image` round-robins the caught generators. `images.py` now serves
+two routes from one command: `--list` prints both, `--target` picks (a pool, a
+provider → its pool, a `provider/model`, or a media provider), and the media
+passthrough branch is preserved untouched. `--direct` refuses for a caught model
+— only the gateway knows a builtin provider's URL. A `--reference` must be a URL
+the *provider* fetches; a local file is refused with a pointer to
+`/v1/images/edits`, which is the multipart route.
+
+**Free-tier discipline applies to the image too.** OpenRouter *bills* image output
+even on a `:free` id, so `openrouter_image_is_free()` keeps a generator only when
+its `pricing` block is **non-empty and every field zero** — `"-1"` (unpublished)
+and a missing block are both refused, because silence about a price is not
+evidence of a free one. Measured: every OpenRouter image model is paid, so
+OpenRouter contributes none.
+
+Measured live (canonical `docker compose build` → `run`, after a rebuild — the image
+bakes `scripts/`):
+
+```
+  🖼  10 image model(s) — declared for /v1/images/generations, kept out of chat, not probed
+  `-image` virtual models: 30 model(s) pooled, kept out of every chat pool
+  ✅ goose: /root/.config/goose/custom_providers/gomodel.json (79 models)   # was 88
+  INVARIANT offenders: []  |  -image pools holding a non-generator: []
+  /v1/models: 135 models, 45 with modes=[image_generation]
+```
+
+Two live findings worth re-checking before doubting the code:
+
+- **A plain sync proves nothing about new detections.** The first run printed
+  `Image-generation pooled: 0` because resume state said "All 11 requested
+  provider(s) already synced. Skipping" — no listing was re-read, so no generator
+  could be seen. **`--start-over`** (ignore resume, keep the probe cache — cheap)
+  is the flag that re-fetches listings; `--fresh` also throws away the cache.
+- **Which providers the images endpoint can actually serve** (each call reached
+  the provider and returned its own named error, so the route itself works):
+  `gemini` ✓ translated OpenAI→Gemini (refused upstream with `429`,
+  `generate_content_free_tier_requests … limit: 0` — this key has no image quota);
+  `cloudflare` ✗ `400 {"code":7000,"message":"No route for that URI"}` — GoModel
+  has no Workers-AI image translation, exactly the shape of the `gmi-image`
+  passthrough argument; `bai` ✗ `502 provider host could not be resolved`;
+  `navyai` ✗ `403 insufficient_plan` ("Free plan is temporarily paused").
+  A picture was drawn through the gateway on the media branch in the same session
+  (`--target gmi-image` → 6.5 MB PNG), so the passthrough half is regression-safe.
+- **Inside `docker compose run` the gateway is `http://gomodel:8080`, not
+  `localhost:8080`** — `GOMODEL_BASE_URL` is deliberately *not* set in
+  `docker-compose.yml`, because the agent-config writer turns that variable into
+  the `baseUrl` it hands to host-side clients, where `localhost:8080` is the
+  correct value. So a container-run draw needs `--gateway http://gomodel:8080`.
+
+
 ## Sync flow (order matters; orchestrated by `sync.py`)
 
-1. **Provider sync** (`providers.py`) — probe each provider API (fetch → filter chat → probe).
-   - Resume support: tracks `_sync_state` in `probe_cache.json`. On CTRL+C, saves state; next run resumes from last fully-synced provider.
+1. **Provider sync** (`providers.py`) — probe each provider API (fetch → `split_models` (generators vs chat) → probe chat only).
+   - Resume support: tracks `_sync_state` in `probe_cache.json`. On CTRL+C, saves state; next run resumes from last fully-synced provider. **A run that resumes everything re-reads no listing, so a newly-implemented capability shows up as nothing — use `--start-over` to re-fetch.**
    - `--start-over` ignores resume state. `--fresh` = `--ignore-cache` + `--start-over`.
    - `--all` is default when no flag given.
 2. **Optional AI discovery** (`discovery.py`) — ONLY when `--discover` is passed. Reads the listing pages in `sync_config.py → DISCOVERY`, splits them into provider blocks in code, and asks Jev for the typed judgments. Runs before cross-provider VMs so a `--discover-apply` find is synced and folded into the VMs in the same run. With `--discover-agent` a gateway **chat** model reads one linked docs/signup page per block first and its quoted wording joins the evidence Jev judges — it adds evidence, never a decision (see "Optional agentic reading"). With `--discover-official` the vendor's own pricing page is read after the endpoint probe and the same bars are re-asked there — it reports confirmed / not-confirmed / unreadable and never drops a lead (see "Optional official-site confirmation").
 3. **Cross-provider VMs** — built ONCE after ALL providers complete (not per-provider).
 4. **Benchmark sync** (`benchmarks.py`) — runs after cross-provider. Skippable via `--no-benchmarks`.
+4b. **Image-generation pools** (`providers.py → build_image_vms`) — LAST among the pool builders, because a sibling mirrors every pool that now exists, including the benchmark and multimodal ones. No model is probed here: a generator is pooled by what the listing declared. See "Image-generation models".
 5. **Agent config sync** (`agents.py`) — runs after the config save. Skippable via `--no-agents`.
 6. **Gateway auto-reload** (`sync.py → reload_after_write`) — after every path that writes `config.yaml`, the running gateway is told to re-read it (`gomodel --reload`). Skippable via `--no-reload`. See "Gateway auto-reload".
 
@@ -235,19 +356,22 @@ Two methods for building a `multimodal` virtual model:
 
 Both flags can be combined: metadata filters first, then brute-force fills in any gaps. Use `--probe-multimodal-all` alone to skip metadata and brute-force everything.
 
+**This section is about image *input*.** A model that accepts a picture is a vision chat model and lives here; a model that *emits* one is a generator and lives in "Image-generation models" above. The two are one substring apart in a provider's listing, which is why `is_image_model()` reads `output_modalities` and never `input_modalities`, and why a generator is dropped before the multimodal probe could ever see it.
+
 ## Virtual model naming conventions
 
 - **`free`** — global VM aggregating all free chat models from all providers.
 - **`<provider>`** — per-provider VM (e.g. `gemini`, `groq`). NO `-free` suffix.
 - **Cross-provider VMs** — marked with `[cross-provider]` in description. Built by normalizing model IDs (strip provider prefix, `:free`/`-free` suffixes, keep alphanumeric). Models present in ≥2 providers get a cross-provider VM.
 - **Benchmark VMs** — e.g. `aa-intelligence`, `aa-coding`. Strategy: `failover`.
+- **Image pools** — every pool above has an `<name>-image` sibling holding that pool's providers' generators (`free-image`, `gemini-image`, `multimodal-image`, `aa-coding-image`, and the family pools `gemini-3-pro-image-image`). A generator may **only** be named in a pool whose name ends in `-image`; strategy is always `round_robin`, because the images endpoint has no failover. See "Image-generation models".
 
 ## Provider-specific quirks (`providers.py`)
 
-- **Gemini**: `x-goog-api-key` header. Probe via `:generateContent`. 400/503 = rate_limited_but_free. 429 + `RESOURCE_EXHAUSTED` = paid. Filter excludes embedding/imagen/veo/tts/audio/video.
+- **Gemini**: `x-goog-api-key` header. Probe via `:generateContent`. 400/503 = rate_limited_but_free. 429 + `RESOURCE_EXHAUSTED` = paid. Filter excludes embedding/imagen/veo/tts/audio/video. The native listing carries **no modality field**, so `_fetch_gemini` stamps `output_modalities` from `name_says_image_generation()` — the one place a name read is the only evidence (and it must not widen to `gemini-2.5-flash`, which *accepts* images and emits text).
 - **Groq**: Bearer auth. Filter excludes `whisper`.
-- **OpenRouter**: Bearer auth. Filter keeps only models ending `:free` OR with `pricing.prompt == "0" && pricing.completion == "0"` (to avoid charging credits). Injects `openrouter/free` router into provider config (NOT into virtual models).
-- **Cloudflare**: `/models` returns 405, so uses native `/client/v4/accounts/{id}/ai/models/search` for fetching. Account ID extracted from base_url. Rate-limit vs paid detected via error text fingerprints.
+- **OpenRouter**: Bearer auth. Filter keeps only models ending `:free` OR with `pricing.prompt == "0" && pricing.completion == "0"` (to avoid charging credits). Injects `openrouter/free` router into provider config (NOT into virtual models). **Image models are the exception to that rule**: OpenRouter bills image output even on a `:free` id, so a generator is kept only when its whole `pricing` block is present and every field is zero (`openrouter_image_is_free()`) — measured, all of OpenRouter's image models are paid, so none is caught.
+- **Cloudflare**: `/models` returns 405, so uses native `/client/v4/accounts/{id}/ai/models/search` for fetching. Account ID extracted from base_url. Rate-limit vs paid detected via error text fingerprints. `task` names the *direction*, read as the right-hand side of `X-to-Y`: `Text-to-Image` is a generator, `Image-to-Text` (llava) is vision chat — a substring test on "image" would put both in the wrong pool.
 - **Z.ai**: Hardcoded models in `providers.py`. No API calls at all. `glm-4.6v-flash` is tagged multimodal (`input_modalities: ["text", "image"]`) in `providers.py`.
 
 ## Error handling
@@ -298,15 +422,24 @@ uv run python scripts/sync.py --cache-file /tmp/c.json  # probe cache somewhere 
 ### Image generation (`images.py`, via `llmfisher image`)
 
 ```bash
-uv run llmfisher image --list                       # live media providers + days left
-uv run llmfisher image "a lighthouse at dawn, watercolour"
-uv run llmfisher image --size 1920x1080 --out sea.png "..."
-uv run llmfisher image --reference https://example.com/ref.png "..."
-uv run llmfisher image --direct "..."               # skip the gateway, call GMI itself
+uv run llmfisher image --list                       # image pools/models + live media providers
+uv run llmfisher image "a lighthouse at dawn, watercolour"          # default: free-image
+uv run llmfisher image --target gemini-image "..."   # that provider's generators
+uv run llmfisher image --target gemini/gemini-3-pro-image "..."    # one model
+uv run llmfisher image --target gmi-image "..."      # a media provider → passthrough
+uv run llmfisher image --size 1024x1536 --out sea.png "..."
+uv run llmfisher image --reference https://example.com/ref.png "..."   # a URL only
+uv run llmfisher image --direct --target gmi-image "..."   # skip the gateway (media only)
 ```
 
-Needs `GOMODEL_MASTER_KEY` (or `--direct` plus `GMI_API_KEY`); the gateway base
-URL comes from `$GOMODEL_BASE_URL`, defaulting to `http://localhost:8080`.
+Needs `GOMODEL_MASTER_KEY`; the gateway base URL comes from `$GOMODEL_BASE_URL`,
+defaulting to `http://localhost:8080` — so **inside `docker compose run` pass
+`--gateway http://gomodel:8080`** (the variable is deliberately unset there, see
+"Image-generation models"). `--direct` is refused for a caught model: only the
+gateway knows a builtin provider's URL. `--target` accepts a pool, a provider
+(→ its `-image` pool), a `provider/model`, or a media provider; an unknown name is
+printed back with every name that does exist. A `--reference` that is a local path
+is refused with a pointer to `/v1/images/edits`, the multipart route.
 
 ## Optional AI Discovery (`discovery.py`)
 
@@ -327,11 +460,11 @@ Division of labour (TypeSafe's documented pattern — code locates, Jev only jud
 
 Seed sources: `DISCOVERY = {"sites": [...], "driver": "chromium", "click": None}` in `sync_config.py` (daily-refreshed "free LLM API" directories). Add or remove pages there; `driver`/`click` are optional and only override what `--discover-driver`/`--discover-click` would otherwise pick.
 
-**The job stops at the lead.** Discovery's deliverable is a *found campaign*, not a configured provider: signing up for the free account and adding the provider entry is the user's job. So every accepted find carries the human half of the story, pulled deterministically out of the page text (never re-invented by the model) — `signup_links` (anchor/href pairs whose label or URL looks like a signup/console page, endpoint excluded), `offer` (the page's own free-tier sentence), `models` (model names named in the block) — plus generated `Steps:` naming the exact `export {PROVIDER_UPPER}_API_KEY=...` variable and the exact `PROVIDERS` line to paste into `sync_config.py`. `--discover-apply` is the opt-in that skips past that boundary and registers the find itself; it is never implied. **And it asks first**: `choose_candidates()` numbers every lead with its verification state, quoted offer and provenance, then adds only what the user names (`1,3`, `all`, or nothing). A bare Enter adds **nothing** — the safe default, because a chosen lead is merged into every later sync. Without a tty (CI, a pipe, `--dry-run`) it cannot ask, so it keeps the old bulk behaviour; `_interactive_stdin()` is the single switch. The report still lists every lead found, chosen or not, with `selected` marking the ones adopted.
+**The job stops at the lead.** Discovery's deliverable is a *found campaign*, not a configured provider: signing up for the free account and adding the provider entry is the user's job. So every accepted find carries the human half of the story, pulled deterministically out of the page text (never re-invented by the model) — `signup_links` (anchor/href pairs whose label or URL looks like a signup/console/`claim` page — a one-time grant sits behind `/claim` as often as `/signup` — endpoint excluded), `offer` (the page's own free-tier sentence), `models` (model names named in the block) — plus generated `Steps:` naming the exact `export {PROVIDER_UPPER}_API_KEY=...` variable and the exact `PROVIDERS` line to paste into `sync_config.py`. `--discover-apply` is the opt-in that skips past that boundary and registers the find itself; it is never implied. **And it asks first**: `choose_candidates()` numbers every lead with its verification state, quoted offer and provenance, then adds only what the user names (`1,3`, `all`, or nothing). A bare Enter adds **nothing** — the safe default, because a chosen lead is merged into every later sync. Without a tty (CI, a pipe, `--dry-run`) it cannot ask, so it keeps the old bulk behaviour; `_interactive_stdin()` is the single switch. The report still lists every lead found, chosen or not, with `selected` marking the ones adopted.
 
 Outputs (all reviewable, none required):
 
-- `config/discovery_report.org` — the file meant for a person: one `TODO` heading per lead with its endpoint, key variable, provenance (`[[site]] under "heading"`), verification result, quoted offer, model list, `[[url][label]]` signup links and the steps above; the Jev probabilities ride along as a `Judgment:` footnote. Written by every non-dry `--discover` run; `sync --discover` prints its path.
+- `discovery_report.org` — **at the project root**, not in `config/`: this file is a to-do list a person opens and works through, while `config/` holds what the gateway and the sync read (it is gitignored, and `org_report_path()` is the single place the location is decided). The file meant for a person: one `TODO` heading per lead, and the heading opens with the two links that pay off — `Claim it:` (the page's own signup/key `[[url][label]]` links, or the vendor's registered domain derived from the endpoint host when the listing named no link at all) and `Offer details:` (which page spells the offer out, chosen by who actually read it: the vendor page `--discover-official` reached, else the page that tier *opened but could not read* — recorded as `official.tried`, because a real browser sees what a static GET does not, and a person should get the address rather than the directory row; else the agent tier's one-hop page; else the listing itself, said so) — then endpoint, key variable, provenance (`[[site]] under "heading"`), verification result, quoted offer, model list and the steps above. The Jev probabilities ride along as a `Judgment:` footnote, and the vendor's own words/numbers sit under `Offer details:`. Written by every non-dry `--discover` run; `sync --discover` prints its path.
 - `config/discovery_report.json` — same run, machine-shaped: sites, driver/click, the thresholds used, each accepted candidate with its judgment probabilities, `endpoint_confidence`, verification result and provenance (`source_site`, `source_heading`, `discovered_on`), and every **rejected** block under `"rejected"`.
 - A rejection is data, not a lost line: `gate_checks()` returns the seven bars **with their names** (`free tier`, `openai-compatible`, `needs no payment`, `durability` / `expiry date already passed`, `not already configured`, `endpoint chosen`, `endpoint confidence`), `accept()` decides from that list and `rejected_bars()` explains from the same list, so a print line can never claim a reason the code did not check. `run_discovery(..., rejected=[])` collects them, the JSON carries them, and the Org file ends with a `* Blocks that fell under a bar` table (one row per block, its numbers beside the bar it missed). Measured on the three live seeds: 9 of 32 judged blocks dropped, and 8 of the 9 on `openai-compatible` — which is why tuning that bar against real rows is possible at all, and why `Zhipu AI` (same-vendor 0.58) is the one rejection that was a correct catch, not a threshold.
 - `config/discovered_providers.json` — only with `--discover-apply`: plain `PROVIDERS`-shaped data (`{name: {"base_url", "api_key_env"}}`) merged by `resolve_all_providers(extra=...)` on **every** later sync, so a find keeps working with no AI involved. Delete an entry to stop syncing that provider.
@@ -612,7 +745,10 @@ borderline lead, not a settled one.)
 Outputs: the JSON report carries `"official": {tries, max_pages, paths}` beside
 `"agent"` (null when off) and per lead an `official` block — `url`, `site`, the three
 probabilities, `quote` (the vendor's own sentence, first 300 chars — the *page's* words,
-not a summary), `checked_on`, `note`. The Org file gains `Official site:`, the one-line
+not a summary), `checked_on`, `note`, and `tried`: the first page the tier opened when
+none could be read (`confirmed: None`), because the address a static GET could not
+render is still the address a person can open in a browser. The Org file puts that page
+on the lead's `Offer details:` line, with the one-line
 outcome, a `#+BEGIN_QUOTE` of the vendor's sentence and `There Jev read: …`; the picker
 prints the same line under the directory's own offer, so the two claims sit side by side.
 
@@ -667,7 +803,10 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - HTTP-0 (connection) failures are cached but NOT ignored: `bulk_retry_http0()` re-probes them in one pass after the provider sync (recovered models are added back to the provider entry + VMs; persistent failures keep their cache entry with a refreshed timestamp). Permanent 4xx (incl. 400) failures are cached and skipped.
 - YAML output must be sanitized to prevent `&id`/`*id` anchor/alias spam.
 - Expand env vars (`os.path.expandvars`) for probing but write UNEXPANDED `${VAR}` to config.yaml so it stays portable.
-- The `free` VM and `<provider>` VMs use `round_robin` by default; VMs listed in `VM_BENCHMARK_RANKING` are switched to `failover` with benchmark-ordered targets. Benchmark VMs use `failover`.
+- The `free` VM and `<provider>` VMs use `round_robin` by default; VMs listed in `VM_BENCHMARK_RANKING` are switched to `failover` with benchmark-ordered targets. Benchmark VMs use `failover`. **`-image` pools are always `round_robin`** — the images endpoint documents no failover — and `apply_vm_rankings()` must therefore never touch one; it is kept out by name (`build_image_vms` runs after the benchmark sync and re-asserts the strategy anyway).
+- **A generator never enters a chat path**: `split_models` → `filter_chat` drops it, so it is not probed, not in `free`/per-provider/cross/benchmark/multimodal pools, and not in any client's model list — while STILL declared in `providers.<name>.models` with `metadata.modes: [image_generation]`, because allowlist mode checks the `model` field of an image body too. `image_pool_violations()` re-checks the whole finished config on every `save_config` and prints what broke rather than trusting the builders. GoModel does not enforce this for us: its docs state that modes/categories "drive dashboard grouping only — routing never blocks on them", so `/v1/chat/completions` will happily forward an image model.
+- **A resumed sync re-reads no listing**, so capability changes that depend on a provider's `/models` payload (image detection is the case that found this) show up as zero until `--start-over`. Not a bug in the detection — a property of resume state; `--fresh` additionally discards the probe cache.
+- **`<benchmark>-<ranking>-image` looks like a benchmark name to a prefix test.** `parse_ranking_spec("aa-intelligence-image")` returns `("aa", "intelligence-image")`, so `_is_benchmark_vm()` was True for an image sibling — and `append_fallback_vms()` (which widens `aa-coding`/`aa-intelligence` with the `free` VM's models, per `VM_FALLBACK_APPEND`) therefore poured **chat** models into an `-image` pool. Found by reading the live config, not by a failing test: on the run that first *created* the pools the benchmark step ran while they did not yet exist, so the very first sync looked clean. Now `_is_benchmark_vm()` refuses any `-image` name, `_resolve_vm_specs()` refuses it too (an `-image` pool is never re-ranked, so its strategy stays `round_robin`), `build_target_map()` offers a benchmark neither a declared generator nor a cross-provider `-image` pool (its second branch selects on the `[cross-provider]` marker, which the image siblings carry), and `save_config` checks the invariant **from both sides in one walk**: `image_pool_violations()` returns a pair — generators held by a pool whose name lacks the suffix, and non-generators held by an `-image` pool.
 - Legacy scripts (`cloudflare_sync.py`, `google_sync.py`, `groq_sync.py`, `zai_sync.py`, `common.py`, `openai_generic_sync.py`, `aa_sync.py`, `opencode_sync.py`) are superseded and should be deleted/ignored.
 - `--probe-multimodal` and `--probe-multimodal-all` flags control multimodal VM construction (see "Multimodal detection" section above).
 - **Client model names**: `collect_model_ids` builds `<provider>/<id>` but does NOT double-prefix an id that already starts with its provider (`openrouter/free` stays `openrouter/free`). Measured against the live gateway: it answers both `openrouter/free` and `openrouter/openrouter/free` (a built-in router alias plus the plain join), so the dedupe is what keeps that name valid. Two entries in the current list are dead for a different reason — `groq/compound`, `groq/compound-mini` come from Groq's own listing and 404 upstream in **both** spellings, so they are stale provider data, not a naming bug. Re-syncing `groq` is the fix.
@@ -696,6 +835,6 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - **Expiry as a data field, not a code path**: `"expires"` + `"campaign"` on any `PROVIDERS` entry turn a time-limited free offer into a self-removing provider. Filtering happens only inside `resolve_all_providers()`, so the sync, the VM builders, the agent writer and the stale-provider purge all inherit it without knowing about it. See "Temporary campaigns and media providers" for the rule details.
 - **Media ≠ chat, and the distinction is enforced in one predicate**: `"media": True` (e.g. `gmi-image`) keeps a provider out of probing, out of every virtual model and out of the chat clients' model lists — while STILL being written to config.yaml, because allowlist mode checks the `model` field of a passthrough body. `is_media()` → `is_vm_excluded()` is the chain; `build_gomodel_provider()` in agents.py gates on it too, which is what dropped opencode from 99 to 90 models.
 - **Declared metadata is passed through**: a `"metadata"` block on a hardcoded model reaches config.yaml verbatim (`model_config_entry()` in providers.py). `metadata.modes: [image_generation]` is what makes `/v1/models` advertise an image model as an image model rather than a chat one.
-- **Two ways to draw, one route**: `scripts/images.py` (`uv run llmfisher image "a red fox"`) is the CLI; `hy-image.el` in $DOTFILES is the Emacs client (submit → poll → curl → display, plus a gptel tool). Both talk to GoModel's **passthrough** `/p/{provider}/…`, never `/v1/images/generations` — that endpoint forwards an OpenAI-shaped body and GMI's media API wants its parameters under `"payload"`.
+- **Two routes, one command**: `scripts/images.py` (`uv run llmfisher image "a red fox"`) picks the gateway's documented `/v1/images/generations` for a generator the sync *caught* (`--target free-image`, `gemini-image`, `gemini/gemini-3-pro-image`), and keeps GoModel's **passthrough** `/p/{provider}/…` for a declared *media* provider (`--target gmi-image`) — because that endpoint forwards an OpenAI-shaped body and GMI's media API wants its parameters under `"payload"`. `hy-image.el` in $DOTFILES is the Emacs client for the passthrough half only (submit → poll → curl → display, plus a gptel tool); it has no `-image`-pool route yet.
 - **Emacs here is `emacs -nw`, so "display the image" needs an external renderer**: the GUI branch uses `create-image` inline; the terminal branch shells out to `chafa` and re-applies the ANSI escapes with `ansi-color-apply-on-region`. The PNG is written to disk either way, so a missing renderer costs a picture in the minibuffer message, not the work.
 - **Verified end to end** (not assumed): sync → config.yaml with `modes` → `docker restart` of the gateway → `/v1/models` listing `gmi-image/hy-image-v3.5-preview` → `llmfisher image` → a 6.8 MB 2304×1728 PNG → the same generation from the live `emacs -nw` session → 5.75 MB 2720×1520 PNG in `~/Pictures/hy-image/`.

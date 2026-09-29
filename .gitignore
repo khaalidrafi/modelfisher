@@ -5,9 +5,10 @@
 probe_cache.json
 config/config.yaml
 config/.llmfisher_last_sync
-# Per-run outputs of the optional --discover pass (regenerated every run)
+# Per-run outputs of the optional --discover pass (regenerated every run). The Org
+# report sits at the root because it is a to-do list to open, not input to anything.
 config/discovery_report.json
-config/discovery_report.org
+/discovery_report.org
 
 # Python
 __pycache__/

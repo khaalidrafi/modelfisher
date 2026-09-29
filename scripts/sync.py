@@ -124,7 +124,23 @@ def save_config(config: dict, path: Path, header_lines: Optional[List[str]] = No
     """Save a YAML config file with optional header comments.
 
     Key order is normalized: virtual_models always comes after providers.
+
+    Every write path ends here, so this is where the one rule of the image pools
+    is checked, in both directions: no generator named in a virtual model whose
+    name does not end in `-image`, and no model that cannot draw named in one that
+    does. Checked and reported, not enforced by refusing to write: a lost sync is
+    worse than a pool a client will find broken on its first call, and the line
+    names both so the bug is searchable.
     """
+    from providers import image_pool_violations
+    in_chat, in_image = image_pool_violations(config)
+    for label, offenders in (
+            ("image models in a pool without the `-image` suffix", in_chat),
+            ("chat models in an `-image` pool", in_image)):
+        if offenders:
+            print(f"  {C.RED}⚠ invariant broken:{C.RESET} {label}")
+            for source, model in offenders:
+                print(f"      {source} → {model}")
     config = sanitize(config)
     ordered = {}
     for key in ("providers", "virtual_models"):
@@ -531,7 +547,7 @@ def main() -> None:
         load_cache, save_cache, plan_resume, bulk_retry_http0,
         build_cross_provider_vms, purge_provider_references,
         remove_empty_providers, sync_provider,
-        build_multimodal_vm,
+        build_multimodal_vm, build_image_vms,
     )
     from benchmarks import run_benchmarks
     from agents import run_agents
@@ -607,24 +623,34 @@ def main() -> None:
             print(f"Removing provider(s) with no working models: {', '.join(removed)}")
             purge_provider_references(config, removed)
         count = build_cross_provider_vms(config)
+        # The `-image` siblings are rebuilt here too: this path rewrites the
+        # cross-provider pools, and an image pool is derived from them.
+        image_count = build_image_vms(config)
         if not args.dry_run:
             save_config(config, args.config, header_lines=[
                 "GoModel config.yaml",
                 f"Last auto-updated (cross-provider): {datetime.now().isoformat()}",
                 f"Cross-provider virtual models: {count}",
+                f"Image-generation pools: {image_count} model(s)",
                 "Auto-managed by sync.py --cross-only",
             ])
         print(f"Cross-provider VMs: {count}")
+        print(f"Image-generation models pooled: {image_count}")
         reload_after_write(args)
         return
 
     if args.benchmarks:
         benchmark_results = run_benchmarks(config, args.config, dry_run=args.dry_run)
+        # run_benchmarks creates its own VMs, so the image pools are rebuilt
+        # after it: an `aa-*-image` sibling mirrors the providers a benchmark
+        # pool draws from (its ranking, it has none — AA scores no image model).
+        image_count = build_image_vms(config)
         if not args.dry_run:
             save_config(config, args.config, header_lines=[
                 "GoModel config.yaml",
                 f"Last auto-updated (benchmarks): {datetime.now().isoformat()}",
                 f"Benchmark VMs: {', '.join(benchmark_results.keys())}",
+                f"Image-generation pools: {image_count} model(s)",
                 "Auto-managed by sync.py --benchmarks",
             ])
         print("BENCHMARK SUMMARY")
@@ -737,7 +763,7 @@ def main() -> None:
         print(f"  {C.BOLD}Discovered:{C.RESET} {len(discovery_report.get('candidates', []))} "
               f"candidate provider(s), {len(discovery_report.get('applied', []))} applied "
               f"-> {discovery_report.get('org_report') or discovery_report.get('report', '')}"
-              f" (read that: each find lists where to sign up and what to export)")
+              f" (read that: each find lists where to claim it and which page states the offer)")
 
     # --- 2. Cross-provider sync: ONCE after all providers ---
     rule("Building cross-provider virtual models")
@@ -757,6 +783,16 @@ def main() -> None:
         rule("Running benchmark sync")
         benchmark_results = run_benchmarks(config, args.config, dry_run=args.dry_run)
 
+    # --- 3b. Image-generation pools, LAST: they mirror every pool that now
+    #         exists, so they must run after the cross-provider and benchmark
+    #         builders. Nothing here probes a model: a generator is declared
+    #         from the listing and pooled by name.
+    image_count = build_image_vms(config)
+    if image_count:
+        rule("Image-generation pools")
+        print(f"  {C.BOLD}`-image` virtual models:{C.RESET} {image_count} "
+              f"model(s) pooled, kept out of every chat pool")
+
     # --- Save config ---
     if not args.dry_run:
         header_lines = [
@@ -764,6 +800,7 @@ def main() -> None:
             f"Last auto-updated (sync.py): {datetime.now().isoformat()}",
             f"Providers synced: {', '.join(names)}",
             f"Cross-provider virtual models: {cross_count}",
+            f"Image-generation pools: {image_count} model(s)",
         ]
         if multimodal_count > 0:
             header_lines.append(f"Multimodal virtual models: {multimodal_count}")
@@ -785,6 +822,8 @@ def main() -> None:
               f"cached_skip={cached_skip}")
     print(f"  {C.DIM}{'─'*60}{C.RESET}")
     print(f"  {C.BOLD}Cross-provider VMs:{C.RESET} {cross_count}")
+    print(f"  {C.BOLD}Image-generation pooled:{C.RESET} {image_count} model(s) "
+          f"in `-image` virtual models")
     if multimodal_count > 0:
         print(f"  {C.BOLD}Multimodal VM:{C.RESET} {multimodal_count} models")
         if args.probe_multimodal_all:

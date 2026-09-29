@@ -2363,6 +2363,9 @@ def test_an_unreadable_site_is_not_a_rejection(monkeypatch):
     d.confirm_official(cands, SimpleNamespace(timeout=5))
     assert cands[0]["official"]["confirmed"] is None
     assert "no official page" in cands[0]["official"]["note"]
+    # The page it opened is kept, so the report can hand it to a person to read
+    # in a browser, where a JavaScript site is not empty.
+    assert cands[0]["official"]["tried"] == "https://novalayer.ai/pricing"
     jev.assert_not_called()
 
 
@@ -2443,9 +2446,140 @@ def test_the_org_report_records_the_official_check(tmp_path):
     d.write_org_report(path, {"candidates": [cand], "sites": [], "applied": [],
                               "official": {"tries": 3}})
     text = path.read_text()
-    assert "Official site: [[https://novalayer.ai/pricing]" in text
+    assert "Offer details: [[https://novalayer.ai/pricing][novalayer.ai]]" in text
     assert "confirmed by the vendor's own page" in text
     assert "1,000 requests per day, no card" in text
+
+
+# --------------------------------------------------------------------------- #
+# Where the report lives, and what a reader sees first
+#
+# The Org file is the half of the pass meant for a person — the leads are work to
+# do in a browser — so it sits at the project root where it is easy to open, and
+# each entry leads with the two links that actually pay off: where to claim the
+# key, and which page spells the offer out. The JSON beside it stays machine data.
+# --------------------------------------------------------------------------- #
+
+def _write_leads(tmp_path, *cands) -> str:
+    path = tmp_path / "leads.org"
+    d.write_org_report(path, {"candidates": list(cands), "sites": [], "applied": []})
+    return path.read_text()
+
+
+def test_the_org_report_lives_at_the_project_root():
+    root = Path(d.__file__).resolve().parent.parent
+    assert d.org_report_path() == root / "discovery_report.org"
+    # The machine-readable copy stays under config/.
+    assert d.report_path() == root / "config" / "discovery_report.json"
+
+
+def test_the_root_org_report_is_not_committed():
+    """It is rewritten by every --discover pass, so it must never dirty the tree.
+
+    Read line by line: `config/discovery_report.org` is a substring of the new
+    pattern too, and an old path would leave the new file un-ignored.
+    """
+    gitignore = (Path(d.__file__).resolve().parent.parent / ".gitignore").read_text()
+    patterns = [line.strip() for line in gitignore.splitlines() if not line.startswith("#")]
+    assert "/discovery_report.org" in patterns
+    assert "config/discovery_report.org" not in patterns
+
+
+def test_a_lead_opens_with_the_links_that_pay_off(tmp_path):
+    cand = _lead(signup_links=[{"label": "Keys", "url": "https://console.novalayer.ai/keys"},
+                               {"label": "Pricing", "url": "https://novalayer.ai/pricing"}])
+    lines = _write_leads(tmp_path, cand).splitlines()
+    claim = next(i for i, l in enumerate(lines) if l.startswith("  - Claim it:"))
+    details = next(i for i, l in enumerate(lines) if l.startswith("  - Offer details:"))
+    endpoint = next(i for i, l in enumerate(lines) if l.startswith("  - Endpoint:"))
+    assert claim < details < endpoint
+    assert "[[https://console.novalayer.ai/keys][Keys]]" in lines[claim]
+    assert any("[[https://novalayer.ai/pricing][Pricing]]" in l for l in lines[claim:details])
+    # Hoisted to the top, not repeated further down the entry.
+    assert not any("Where to sign up" in l for l in lines)
+
+
+def test_the_offer_details_page_is_the_one_the_verification_tier_read(tmp_path):
+    cand = _lead(official={"confirmed": True, "site": "novalayer.ai",
+                           "url": "https://novalayer.ai/pricing", "free_chat_now": 0.95,
+                           "needs_payment": 0.02, "durability": {"score": 2.0},
+                           "quote": "1,000 requests per day, no card",
+                           "checked_on": "2026-09-29", "fell_under": []})
+    lines = _write_leads(tmp_path, cand).splitlines()
+    at = next(i for i, l in enumerate(lines) if l.startswith("  - Offer details:"))
+    assert "confirmed by the vendor's own page" in lines[at]
+    # The vendor's own words and numbers stay with the line naming its page.
+    block = "\n".join(lines[at:at + 6])
+    assert "1,000 requests per day, no card" in block
+    assert "There Jev read" in block
+
+
+def test_the_offer_details_page_is_the_agent_hop_when_no_vendor_page_ran(tmp_path):
+    cand = _lead(agent={"read": "https://docs.novalayer.ai/intro"})
+    text = _write_leads(tmp_path, cand)
+    assert "  - Offer details: [[https://docs.novalayer.ai/intro]" in text
+    assert "one hop" in text
+
+
+def test_the_offer_details_page_is_the_listing_when_nothing_else_was_read(tmp_path):
+    """Without --discover-official the only page this pass saw is the directory row,
+    so the report says that instead of implying a vendor check happened."""
+    text = _write_leads(tmp_path, _lead())
+    assert ("  - Offer details: [[https://example.invalid/list.md]"
+            "[example.invalid]] — the listing this lead was found on "
+            "(no official-site check this pass)") in text
+
+
+def test_an_unread_vendor_page_is_said_not_shown(tmp_path):
+    """`confirmed: None` is an absence of proof: the line still names the page this
+    pass actually has — the listing — and carries the reason nothing was read."""
+    cand = _lead(official={"confirmed": None, "note": "no page answered",
+                           "site": "novalayer.ai"})
+    at = next(l for l in _write_leads(tmp_path, cand).splitlines()
+              if l.startswith("  - Offer details:"))
+    assert "example.invalid" in at and "no page answered" in at
+
+
+def test_the_details_page_is_the_vendor_page_the_verifier_opened(tmp_path):
+    """The tier opened a vendor page and the static GET read as empty. The reader
+    should get that page — with a browser it is readable — not the directory row."""
+    cand = _lead(official={"confirmed": None, "url": None,
+                           "tried": "https://novalayer.ai/pricing",
+                           "note": "no official page could be read"})
+    at = next(l for l in _write_leads(tmp_path, cand).splitlines()
+              if l.startswith("  - Offer details:"))
+    assert "[[https://novalayer.ai/pricing][novalayer.ai]]" in at
+    assert "no official page could be read" in at
+
+
+def test_a_lead_with_no_named_link_still_points_at_the_vendors_domain(tmp_path):
+    """A table row that carries only a base URL names no signup page, which used to
+    leave the entry with no link at all. The vendor's registered domain is not an
+    invention: it is the endpoint host with its service subdomains dropped."""
+    cand = _lead(url="https://integrate.api.nvidia.com/v1", signup_links=[])
+    at = next(l for l in _write_leads(tmp_path, cand).splitlines()
+              if l.startswith("  - Claim it:"))
+    assert "[[https://nvidia.com/][nvidia.com]]" in at
+    assert "endpoint host" in at
+
+
+def test_a_private_endpoint_host_is_not_called_a_signup_page(tmp_path):
+    """The same derivation, refused for a host that is not a vendor's site: a lead
+    whose endpoint is a loopback or metadata address must not hand the reader a
+    `https://127.0.0.1/` link to sign up at."""
+    for host in ("http://127.0.0.1:8080/v1", "http://169.254.169.254/latest/v1"):
+        cand = _lead(url=host, signup_links=[])
+        at = next(l for l in _write_leads(tmp_path, cand).splitlines()
+                  if l.startswith("  - Claim it:"))
+        assert "[[" not in at, at
+
+
+def test_a_claim_page_counts_as_a_signup_link():
+    """A one-time grant sits behind a /claim page as often as a /signup one, and the
+    link a person must open cannot be dropped for its wording."""
+    details = d.campaign_details("Grab it at [claim your credits](https://novalayer.ai/claim).",
+                                 ["https://api.novalayer.ai/v1"])
+    assert details["signup_links"][0]["url"] == "https://novalayer.ai/claim"
 
 
 def test_the_registry_file_stays_plain_config_data(tmp_path):
