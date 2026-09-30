@@ -263,7 +263,8 @@ def test_media_and_client_only_models_are_left_out_of_agent_configs(monkeypatch)
     from agents import build_gomodel_provider, collect_model_ids
 
     monkeypatch.setattr("providers.PROVIDERS", {
-        "groq": {}, "opencode": {}, "demo-image": {"media": True},
+        "groq": {}, "opencode": {"client_only": True},
+        "demo-image": {"media": True},
         "jev": {"type": "jev", "media": True}})
     cfg = _client_config()
     for flat in (sorted(build_gomodel_provider(cfg)["models"]),

@@ -135,37 +135,61 @@ def model_config_entry(m: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# No-probe providers: the models listing is fetched, but models are never
-# probed. Maps provider name → model-id filter (matching models are kept).
-# These providers are also excluded from aggregate VMs (free, cross-provider,
-# benchmark) — their models only work inside their own client.
+# Providers that skip per-model probing. Both rules are declared in
+# sync_config.py, the one file a user edits, because both are facts about an
+# offer rather than things this code could infer from a listing:
+#
+#   "free_suffix": "-free"   the offer states which of its ids are free, so the
+#                            listing is cut by that suffix and nothing is probed
+#                            (a probe of one of these from here only fails).
+#   "client_only": True      those models answer only inside their own client
+#                            (OpenCode Zen), so the provider keeps its
+#                            `providers.<name>` block in config.yaml — allowlist
+#                            mode checks the model field of a chat body — but gets
+#                            no VM, no place in any aggregate pool and no entry in
+#                            another client's model list. agents.py writes them
+#                            into that client's own config instead.
+#
+# OpenRouter is the one no-probe provider left in code: its free test is a price
+# check (`:free`, or a zero prompt+completion), which `filter_chat` already applies
+# to its listing — so it needs no extra filter here, only the decision not to probe.
 # --------------------------------------------------------------------------- #
 
-NO_PROBE_FILTERS: Dict[str, Any] = {
-    # OpenCode free models only work from inside OpenCode itself, so probing
-    # them from here always fails. Just take every -free model.
-    "opencode": lambda mid: str(mid).endswith("-free"),
-    # TokenHarbor free models end with :free
-    "tokenharbor": lambda mid: str(mid).endswith(":free"),
-}
-
-# Providers that skip per-model probing — trust the listing only.
-#   opencode:    models only work inside OpenCode, so take -free models.
-#   openrouter:  free models are authoritative from the listing (:free or zero pricing).
-#   tokenharbor: free models are authoritative from the listing (:free suffix).
-NO_PROBE_PROVIDERS: Set[str] = {"opencode", "openrouter", "tokenharbor"}
-
-# Providers whose models stay out of aggregate VMs (free, cross-provider,
-# benchmark). opencode models only work inside their own client, so they
-# must not leak into the shared free / benchmark model pools.
-# Media providers (image/video/audio generation) are excluded the same way —
-# they are not chat models at all. See `is_media`.
-EXCLUDED_FROM_VM: Set[str] = {"opencode"}
+NO_PROBE_PROVIDERS: Set[str] = {"openrouter"}
 
 
 def get_no_probe_filter(provider_name: str) -> Optional[Any]:
-    """Return the no-probe model filter for a provider, or None."""
-    return NO_PROBE_FILTERS.get(provider_name)
+    """The listing filter for a no-probe provider, or None if it has none."""
+    cfg = PROVIDERS.get(provider_name)
+    suffix = cfg.get("free_suffix") if isinstance(cfg, dict) else None
+    if not suffix:
+        return None
+    return lambda mid: str(mid).endswith(suffix)
+
+
+def is_no_probe(provider_name: str) -> bool:
+    """True when the listing is trusted instead of probed, by either route."""
+    return provider_name in NO_PROBE_PROVIDERS or get_no_probe_filter(provider_name) is not None
+
+
+def is_client_only(provider_name: str) -> bool:
+    """True for a provider whose models work only inside their own client."""
+    cfg = PROVIDERS.get(provider_name)
+    return bool(isinstance(cfg, dict) and cfg.get("client_only"))
+
+
+# OpenCode Zen serves its Jev model on /v1/systemone, which is a decision API, not
+# a chat route (opencode.ai/docs/zen: "Jev 1.13 Free | jev-1.13-free |
+# https://opencode.ai/zen/v1/systemone"). Zen's own /v1/models answers only
+# {id, created, owned_by} — no modality, no endpoint — so for this one listing the
+# name is the only evidence there is. Measured, not assumed.
+SYSTEMONE_NAME_HEADS: Set[str] = {"jev"}
+
+
+def is_systemone_model(model_id: str) -> bool:
+    """True for an id that names a System One (non-chat) model."""
+    head = str(model_id).split("-")[0].lower()
+    return head in SYSTEMONE_NAME_HEADS
 
 
 def is_media(provider_name: str) -> bool:
@@ -181,8 +205,14 @@ def is_media(provider_name: str) -> bool:
 
 
 def is_vm_excluded(provider_name: str) -> bool:
-    """True if this provider's models must stay out of aggregate VMs."""
-    return provider_name in EXCLUDED_FROM_VM or is_media(provider_name)
+    """True if this provider's models must stay out of aggregate VMs.
+
+    Two reasons, both declared in sync_config.py: the models are not chat models
+    at all (`media`), or they are chat models that answer only inside their own
+    client (`client_only`). Either way a chat pool naming them is a list whose
+    first call fails.
+    """
+    return is_client_only(provider_name) or is_media(provider_name)
 
 
 # Client-tier model name segments that benchmark leaderboards don't include
@@ -676,6 +706,13 @@ CLOUDFLARE_EXCLUDE = [
 ]
 
 
+# The price fields a picture is billed at, per OpenRouter's own listing (measured:
+# an image model reports `image_output`; the `image` key is what its docs name for
+# an inline input/output price). A pricing block that names neither is silent
+# about the draw, and silence about a price is not evidence of a free one.
+IMAGE_PRICE_KEYS = ("image", "image_output")
+
+
 def openrouter_image_is_free(model: Dict[str, Any]) -> bool:
     """True only when OpenRouter states every price of this model as zero.
 
@@ -683,12 +720,19 @@ def openrouter_image_is_free(model: Dict[str, Any]) -> bool:
     nothing about a picture: a draw is billed under `image` / `image_output`,
     and the live listing prices every image model there (measured:
     `image_output` 0.00006). So an image model needs the *whole* price block at
-    zero — and a listing that states no price at all is not evidence of free
-    for an endpoint OpenRouter bills per image. A "-1" is a price OpenRouter
+    zero, and that block must actually name the price a draw is billed at — a
+    block stating only prompt and completion says nothing about the picture, the
+    same way a listing stating no price at all does. A "-1" is a price OpenRouter
     does not publish, which counts as a price.
     """
-    pricing = model.get("pricing") or {}
-    if not pricing:
+    pricing = model.get("pricing")
+    if not isinstance(pricing, dict) or not pricing:
+        # A listing that answers `"pricing": "0"` (or anything else that is not
+        # the promised object) is malformed data, and a string has no .values():
+        # this predicate runs inside split_models, on the sync's main path, where
+        # raising would abort the whole run with no config written.
+        return False
+    if not any(key in pricing for key in IMAGE_PRICE_KEYS):
         return False
     for value in pricing.values():
         try:
@@ -1365,8 +1409,10 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
 
     # --- No-probe flow: fetch listing, filter models, never probe ---
-    # (for providers whose models only work inside their own client)
-    if name in NO_PROBE_PROVIDERS:
+    # A provider opts in by declaring "free_suffix" in sync_config.py (or by
+    # being listed in NO_PROBE_PROVIDERS), because its listing states the offer
+    # and a probe from here cannot prove it.
+    if is_no_probe(name):
         # Listing-only providers: fetch the model list, trust the metadata,
         # and skip per-model probing entirely.
         if not probe_url:
@@ -1389,17 +1435,15 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             print(f"  ❌ Failed to fetch models: {e}")
             return 0, 0, 0, []
 
-        # OpenRouter: free models are authoritative from listing metadata
-        # (`:free` suffix or zero pricing).  filter_chat does the real work.
-        # opencode: every `-free` model works only inside OpenCode.
-        # Either way the listing is cut in one place, so a generator is declared
-        # for the images endpoint and never reaches a chat pool.
+        # A listing that states its own offer is cut here, in one place, so a
+        # generator is declared for the images endpoint and never reaches a chat
+        # pool. openrouter needs no suffix: filter_chat already kept only the
+        # `:free`/zero-priced/stealth rows. A provider declaring "free_suffix"
+        # keeps exactly the ids whose name ends with it.
         no_probe_filter = get_no_probe_filter(name)
         chat_models, image_models = split_models(name, all_models)
-        if name == "openrouter":
-            working_models = chat_models
-        else:
-            working_models = [m for m in chat_models if no_probe_filter(m["id"])]
+        working_models = ([m for m in chat_models if no_probe_filter(m["id"])]
+                          if no_probe_filter else chat_models)
         skipped = len(all_models) - len(working_models) - len(image_models)
         if skipped:
             print(f"  Skipped {skipped} non-chat / non-free model(s)")
@@ -1457,17 +1501,22 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         # Only openrouter/* slugs match, so this is empty for other providers.
         stealth_models = [m for m in working_models if is_openrouter_stealth(m["id"])]
 
-        # Provider VM
-        prov_vm = get_or_create_vm(vms, name, f"All {name} models (no-probe)")
-        prov_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in regular_models]
-        prov_vm["strategy"] = "round_robin"
+        # Provider VM — but only for a provider the gateway can actually serve.
+        # A client-only catch (OpenCode Zen) is unreachable through a gateway
+        # route, so it gets no VM of its own; its ids stay recorded in
+        # providers.<name>.models, which is where agents.py reads the list it
+        # writes into that client's own config.
+        if not is_client_only(name):
+            prov_vm = get_or_create_vm(vms, name, f"All {name} models (no-probe)")
+            prov_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in regular_models]
+            prov_vm["strategy"] = "round_robin"
 
         if stealth_models:
             stealth_vm = get_or_create_vm(vms, "openrouter-stealth",
                                           "OpenRouter stealth (cloaked experiment) models")
             stealth_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in stealth_models]
             stealth_vm["strategy"] = "round_robin"
-        if harness_models:
+        if harness_models and not is_client_only(name):
             harness_vm = get_or_create_vm(vms, f"{name}-agent", f"{name} harness models")
             harness_vm["description"] = f"{name} harness models"
             harness_vm["strategy"] = "failover"
@@ -1483,7 +1532,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
                       if not (isinstance(vm, dict)
                               and vm.get("source") == "openrouter-stealth")]
 
-        if name not in EXCLUDED_FROM_VM:
+        if not is_client_only(name):
             # OpenRouter: include in aggregate VMs (free, cross-provider, benchmark).
             # Exclude only the free router entry – stealth models may appear elsewhere.
             vm_models = [m for m in regular_models if m["id"] != "openrouter/free"]
@@ -1492,7 +1541,12 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             update_provider_targets_in_vm(free_vm, f"{name}/",
                                           [{"model": f"{name}/{m['id']}"} for m in vm_models])
         else:
-            # opencode: client-only — strip stray targets from free VM.
+            # Client-only (OpenCode Zen): drop any VM this provider had before the
+            # name was declared client-only — the live config.yaml carried an
+            # `opencode` VM whose targets no route can serve.
+            owned = {name, f"{name}-agent"}
+            vms[:] = [vm for vm in vms
+                      if not (isinstance(vm, dict) and vm.get("source") in owned)]
             free_vm = get_or_create_vm(config["virtual_models"], "free",
                                        "All free chat models from all providers")
             update_provider_targets_in_vm(free_vm, f"{name}/", [])
@@ -2128,9 +2182,19 @@ def build_image_vms(config: dict) -> int:
     A pool with no generators gets no sibling, and a sibling a previous run made
     is removed once its generators are gone: an empty virtual model is routing
     noise. Returns the number of pooled image models.
+
+    A pool name that belongs to a DECLARED PROVIDER is never written. `gmi`'s
+    sibling would be `gmi-image`, and `sync_config.py` really does declare a
+    `gmi-image` media provider, so the pool would either clobber that provider's
+    own chat VM or hijack the name `llmfisher image --target gmi-image` — which
+    is the passthrough the campaign needs, because the images endpoint cannot
+    reach it. A provider's declared name wins; its generators stay reachable as
+    `gmi/<model>` and inside `free-image`, and the skip is printed, not silent.
     """
     images = poolable_image_models(config)
     vms = ensure_virtual_models(config)
+    declared_providers = set(config.get("providers") or {})
+    skipped: Set[str] = set()
 
     # Parents first, as a snapshot: a sibling must never become a parent. A pool
     # named after a provider ("gmi-image") is a parent even though the name ends
@@ -2145,6 +2209,9 @@ def build_image_vms(config: dict) -> int:
 
     def pool(name: str, members: List[str], description: str) -> None:
         if not members:
+            return
+        if name in declared_providers:
+            skipped.add(name)
             return
         vm = get_or_create_vm(vms, name, description)
         vm["targets"] = [{"model": m} for m in members]
@@ -2190,12 +2257,15 @@ def build_image_vms(config: dict) -> int:
 
     # 4. Prune: an `-image` pool nobody rebuilt this run is stale — unless it is
     #    a provider's own entry, which this function never owns.
-    declared_providers = set(config.get("providers") or {})
     vms[:] = [vm for vm in vms
               if not (isinstance(vm, dict)
                       and str(vm.get("source", "")).endswith(IMAGE_SUFFIX)
                       and str(vm.get("source")) not in wanted
                       and str(vm.get("source")) not in declared_providers)]
+    for name in sorted(skipped):
+        print(f"  `-image` pool '{name}' not written: that name is a declared "
+              f"provider. Its generators stay reachable as '{name[:-len(IMAGE_SUFFIX)]}/<model>' "
+              f"and inside '{FREE_VM_SOURCE + IMAGE_SUFFIX}'.")
     return len(pooled)
 
 
@@ -2212,17 +2282,24 @@ def image_pool_violations(config: dict) -> Tuple[List[Tuple[str, str]], List[Tup
     targets can quietly make it mixed. What it caught: `aa-intelligence-image`
     starts like a benchmark name, so a widening pass that asks only "is this a
     benchmark VM?" poured the free chat models into it.
+
+    A VM whose name is a declared provider's own name is exempt from the second
+    check: provider `x-image` legitimately has a per-provider CHAT VM named
+    `x-image`, which ends in the suffix but holds chat models by right, exactly as
+    `build_image_vms` refuses to write a pool over a provider's name.
     """
     generators = {f"{name}/{mid}"
                   for name, models in declared_image_models(config).items()
                   for mid in models}
+    declared_providers = set(config.get("providers") or {})
     in_chat: List[Tuple[str, str]] = []
     in_image: List[Tuple[str, str]] = []
     for vm in ensure_virtual_models(config):
         if not isinstance(vm, dict):
             continue
         source = str(vm.get("source", ""))
-        wants_generators = source.endswith(IMAGE_SUFFIX)
+        wants_generators = (source.endswith(IMAGE_SUFFIX)
+                            and source not in declared_providers)
         for model in _vm_target_models(vm):
             if wants_generators:
                 if model not in generators:

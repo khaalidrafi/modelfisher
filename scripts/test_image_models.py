@@ -326,6 +326,31 @@ def test_a_price_of_minus_one_is_unknown_not_free():
     assert p.filter_image_models("openrouter", [unknown]) == []
 
 
+def test_a_pricing_block_that_names_no_image_price_says_nothing_about_a_draw():
+    """All-zero prompt/completion is the *chat* free test. A draw is billed under
+    `image` / `image_output`, and a block that states neither is silent about it —
+    which this file's own rule already answers: silence about a price is not
+    evidence of a free one."""
+    chat_only = {"id": "x/qux-image", "output_modalities": ["image"],
+                 "pricing": {"prompt": "0", "completion": "0"}}
+    assert p.filter_image_models("openrouter", [chat_only]) == []
+    named = dict(chat_only, pricing={**chat_only["pricing"], "image": "0"})
+    assert [m["id"] for m in p.filter_image_models("openrouter", [named])] == ["x/qux-image"]
+
+
+def test_a_malformed_pricing_block_cannot_abort_the_sync():
+    """This predicate runs inside `split_models`, on the sync's main path, and
+    sync.py catches nothing but KeyboardInterrupt: a provider that answers
+    `"pricing": "0"` instead of an object used to raise AttributeError and end the
+    whole run with no config written. Bad data is not free, and it is not fatal."""
+    for bad in ("0", [], 0, None, "free"):
+        model = {"id": "x/bad-image", "output_modalities": ["image"], "pricing": bad}
+        assert p.filter_image_models("openrouter", [model]) == []
+    chat, images = p.split_models("openrouter", [
+        {"id": "x/bad-image", "output_modalities": ["image"], "pricing": "0"}])
+    assert (chat, images) == ([], [])
+
+
 def test_a_provider_that_publishes_no_pricing_is_trusted_like_the_no_probe_flow():
     """Splitting off the price test must not invent one: a proxy that states no
     pricing is caught exactly as its chat models already are."""
@@ -468,6 +493,73 @@ def test_a_passthrough_media_provider_is_never_pooled():
     assert "gmi-image-image" not in sources(config)
     assert not any("gmi-image/" in m for vm in config["virtual_models"]
                    for m in [t["model"] for t in vm.get("targets") or []])
+
+
+def test_a_pool_never_takes_a_declared_providers_own_name():
+    """The collision `sync_config.py` actually ships: a provider `gmi` serving a
+    generator wants the sibling `gmi-image`, and `gmi-image` is already a
+    declared media provider — the name a person types for the passthrough
+    (`llmfisher image --target gmi-image`). The images endpoint cannot reach that
+    provider at all (its base_url is its own job queue), so a pool wearing the
+    name would be a route that always fails. The provider wins; the generators
+    stay reachable inside `free-image`, and the skip is printed."""
+    config = drawn_config()
+    config["providers"]["gmi"] = {
+        "type": "openai", "base_url": "https://api.gmicloud.ai/v1", "models": [
+            {"id": "gmi-chat", "description": "chat"},
+            {"id": "hy-image-v3.5", "description": "draws",
+             "metadata": {"modes": ["image_generation"]}}]}
+    config["virtual_models"].append(
+        {"source": "gmi", "description": "All working gmi models",
+         "strategy": "round_robin", "targets": [{"model": "gmi/gmi-chat"}]})
+    p.build_image_vms(config)
+    assert "gmi-image" not in sources(config)
+    assert "gmi/hy-image-v3.5" in targets(config, "free-image")
+    assert p.image_pool_violations(config) == ([], [])
+
+
+def test_the_provider_name_collision_is_reported_not_silent(capsys):
+    """A pool that was refused is the one thing a user cannot see in
+    config.yaml, so it has to be said: which name, whose it is, and where the
+    generators went instead."""
+    config = drawn_config()
+    config["providers"]["gmi"] = {
+        "type": "openai", "base_url": "https://api.gmicloud.ai/v1",
+        "models": [{"id": "hy-image-v3.5", "description": "draws",
+                    "metadata": {"modes": ["image_generation"]}}]}
+    p.build_image_vms(config)
+    out = capsys.readouterr().out
+    assert "gmi-image" in out and "declared provider" in out
+
+
+def test_a_provider_whose_name_ends_in_the_suffix_keeps_its_chat_vm():
+    """`flux-image` is a provider, not a pool: the suffix is a naming rule for
+    virtual models, and a real provider can carry it by accident. So three things
+    follow, all from one rule (a declared provider's name is authoritative):
+    `build_image_vms` writes no pool over it and its own chat VM survives the
+    prune, `image_pool_violations` does not judge that VM as an image pool (a chat
+    model in it is right, not an offender) — yet still reports a generator in it,
+    because that name promises nothing the endpoint serves unless it is a pool."""
+    config = drawn_config()
+    config["providers"]["flux-image"] = {
+        "type": "openai", "base_url": "https://flux.example/v1", "models": [
+            {"id": "flux-chat", "description": "chat"}]}
+    config["virtual_models"].append(
+        {"source": "flux-image", "description": "All working flux-image models",
+         "strategy": "round_robin",
+         "targets": [{"model": "flux-image/flux-chat"}]})
+    p.build_image_vms(config)
+    assert "flux-image" in sources(config)          # not pruned as a stale pool
+    assert "flux-image-image" not in sources(config)
+    assert p.image_pool_violations(config) == ([], [])
+    # The same VM, now holding a generator, is an offender in the other direction.
+    config["providers"]["flux-image"]["models"].append(
+        {"id": "flux-dev", "description": "draws",
+         "metadata": {"modes": ["image_generation"]}})
+    vm = next(v for v in config["virtual_models"] if v["source"] == "flux-image")
+    vm["targets"].append({"model": "flux-image/flux-dev"})
+    in_chat, _ = p.image_pool_violations(config)
+    assert ("flux-image", "flux-image/flux-dev") in in_chat
 
 
 def test_a_generator_shared_by_two_providers_gets_a_cross_image_pool():
@@ -776,9 +868,226 @@ def test_a_named_provider_target_resolves_to_its_image_pool():
     assert (kind, name) == ("pool", "gemini-image")
 
 
+def test_a_media_provider_wins_its_own_name_even_against_a_stale_pool():
+    """`build_image_vms` refuses to name a pool after a provider, but a
+    config.yaml written before that guard can still hold a `gmi-image` pool — and
+    the name a person types must keep meaning the route that actually works. The
+    passthrough answers for gmi-image; /v1/images/generations cannot reach it."""
+    config = gateway_config()
+    config["virtual_models"].append(
+        {"source": "gmi-image", "description": "stale pool", "strategy": "round_robin",
+         "targets": [{"model": "gemini/gemini-3-pro-image"}]})
+    assert "gmi-image" in img_mod.gateway_targets(config)      # the trap is really set
+    kind, name = img_mod.choose_target(SimpleNamespace(target="gmi-image", provider=None,
+                                                        model=None),
+                                       config, {"gmi-image": {"base_url": "https://x"}})
+    assert (kind, name) == ("media", "gmi-image")
+
+
 def test_an_unknown_target_is_named_back_with_what_exists():
     with pytest.raises(SystemExit) as excinfo:
         img_mod.choose_target(SimpleNamespace(target="nope", provider=None, model=None),
                               gateway_config(), {})
     message = str(excinfo.value)
     assert "nope" in message and "free-image" in message
+
+
+# --------------------------------------------------------------------------- #
+# Every typed option means what it says; every failure is a named one
+# --------------------------------------------------------------------------- #
+
+class CliResponse:
+    """The sliver of `requests.Response` these tests need."""
+
+    def __init__(self, status_code=200, payload=None, text="", url="https://x/1"):
+        self.status_code, self._payload, self.text, self.url = status_code, payload, text, url
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+        return self._payload
+
+
+MEDIA_PROV = {"name": "gmi-image", "probe_url": "https://api.x/api/v1",
+              "key_env": "GMI_API_KEY"}
+
+
+def test_a_seed_of_zero_is_a_seed():
+    """0 is a value a person types to pin a run. `if seed:` threw it away, so the
+    draw was unseeded while the command reported success — and the gateway route
+    already got it right (`if seed is not None`), so the two routes disagreed."""
+    assert img_mod.build_request("hy-image-v3.5", "a fox", seed=0)["payload"]["seed"] == 0
+    assert "seed" not in img_mod.build_request("hy-image-v3.5", "a fox")["payload"]
+    assert img_mod.build_gateway_request("free-image", "a fox", seed=0)["seed"] == 0
+
+
+def test_a_non_json_answer_is_reported_not_raised(monkeypatch):
+    """A gateway behind a proxy that answers 200 with an HTML splash (a captive
+    login, a soft error page) used to surface as a JSONDecodeError traceback out
+    of the CLI."""
+    monkeypatch.setattr(img_mod, "requests", SimpleNamespace(
+        post=lambda url, **kw: CliResponse(200, text="<html>sign in</html>")))
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.post_json("https://x/requests", {}, {}, 5)
+    assert "not JSON" in str(excinfo.value) and "sign in" in str(excinfo.value)
+
+
+def test_a_failed_poll_is_reported_with_its_status(monkeypatch):
+    """The poll ignored the GET's status and called `pr.json()` raw, so a 401 from
+    the provider became a traceback instead of the answer it was."""
+    seen = []
+
+    def fake_post(url, **kw):
+        seen.append(("POST", url))
+        return CliResponse(200, {"status": "queued", "request_id": "r1"})
+
+    def fake_get(url, **kw):
+        seen.append(("GET", url))
+        return CliResponse(401, text="invalid key")
+
+    monkeypatch.setattr(img_mod, "requests", SimpleNamespace(post=fake_post, get=fake_get))
+    monkeypatch.setenv("GOMODEL_MASTER_KEY", "master")
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.generate(MEDIA_PROV, "hy-image-v3.5", "a fox", size=None, seed=None,
+                         references=[], gateway="http://localhost:8080",
+                         direct=False, timeout=5, poll_interval=0)
+    assert "401" in str(excinfo.value)
+    assert ("GET", "http://localhost:8080/p/gmi-image/requests/r1") in seen
+
+
+def test_the_wait_line_says_what_it_actually_waited_for(monkeypatch):
+    """"still queued after 180s" blamed the polling for time the submit itself
+    spent, because the budget was printed rather than the elapsed wait."""
+    monkeypatch.setattr(img_mod, "requests", SimpleNamespace(
+        post=lambda url, **kw: CliResponse(200, {"status": "queued", "request_id": "r1"}),
+        get=lambda url, **kw: CliResponse(200, {"status": "queued", "request_id": "r1"})))
+    monkeypatch.setenv("GOMODEL_MASTER_KEY", "master")
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.generate(MEDIA_PROV, "hy-image-v3.5", "a fox", size=None, seed=None,
+                         references=[], gateway="http://localhost:8080",
+                         direct=False, timeout=1, poll_interval=0)
+    assert "of the 1s --timeout budget" in str(excinfo.value)
+
+
+def test_a_local_reference_is_refused_on_the_passthrough_too():
+    """The gateway route checked that a reference is a URL and this one did not,
+    so `--reference fox.png --target gmi-image` sent a path GMI cannot read and
+    answered later with its own opaque error."""
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.generate(MEDIA_PROV, "hy-image-v3.5", "a fox", size=None, seed=None,
+                         references=["/tmp/r.png"], gateway="http://localhost:8080",
+                         direct=False, timeout=5)
+    assert "edits" in str(excinfo.value)
+
+
+def test_out_naming_a_directory_is_refused(tmp_path):
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.target_path(str(tmp_path))
+    assert "is a directory" in str(excinfo.value)
+
+
+def test_out_under_a_path_that_is_a_file_is_refused(tmp_path):
+    (tmp_path / "fox").write_text("a file, not a folder")
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.target_path(str(tmp_path / "fox" / "out.png"))
+    assert "not a directory" in str(excinfo.value)
+
+
+def test_out_makes_a_missing_parent_dir(tmp_path):
+    dest = img_mod.target_path(str(tmp_path / "sub" / "dirs" / "fox.png"))
+    assert os.path.isdir(os.path.dirname(dest))
+
+
+def test_a_ragged_provider_reply_is_read_without_an_attribute_error():
+    """`outcome` is the provider's own field: a queued answer states it as a
+    string, and the reader used to crash on `.get` instead of reporting no image."""
+    assert img_mod.reply_image_url({"outcome": "queued"}) == (None, None)
+    assert img_mod.reply_image_url({"outcome": {"media_urls": [5]}}) == (None, None)
+    assert img_mod.reply_image_url(
+        {"outcome": {"media_urls": ["https://g/2.png"]}}) == ("https://g/2.png", None)
+
+
+def test_json_prints_the_reply_on_the_gateway_route_too(tmp_path, capsys):
+    """`--json` was honoured on the passthrough branch only, so the flag silently
+    did nothing for the route the feature is about."""
+    reply = {"data": [{"b64_json": base64.b64encode(b"png").decode()}],
+             "provider": "gemini"}
+    img_mod.draw_through_gateway("free-image", "a fox", gateway="http://localhost:8080",
+                                 timeout=5, key="k", out=str(tmp_path / "f.png"),
+                                 show_reply=True, post=lambda *a, **kw: reply)
+    printed = capsys.readouterr().out
+    assert '"provider": "gemini"' in printed
+
+
+def test_model_without_a_target_is_refused_rather_than_defaulted():
+    """A bare model id names no provider, so the command used to answer by
+    drawing from `free-image` while the user believed they had pinned one model."""
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.choose_target(SimpleNamespace(target=None, provider=None,
+                                             model="gemini-3-pro-image"),
+                              gateway_config(), {})
+    assert "--target" in str(excinfo.value)
+
+
+def test_a_provider_plus_a_model_names_that_model_not_the_pool():
+    """`--target gemini` alone means the pool, but with a `--model` it means one
+    model — and the pool reading came first, so the option was dropped quietly."""
+    kind, name = img_mod.choose_target(SimpleNamespace(target="gemini", provider=None,
+                                                       model="gemini-3-pro-image"),
+                                       gateway_config(), {})
+    assert (kind, name) == ("model", "gemini/gemini-3-pro-image")
+
+
+def test_a_model_that_was_never_caught_is_named_as_uncaught():
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.choose_target(SimpleNamespace(target="gemini", provider=None,
+                                             model="nope"),
+                              gateway_config(), {})
+    message = str(excinfo.value)
+    assert "gemini/nope" in message and "gemini/gemini-3-pro-image" in message
+
+
+def test_a_refused_connection_is_reported_as_one_line(monkeypatch):
+    """The most common live failure of all: `--gateway http://localhost:8080` from
+    inside `docker compose run`, where the gateway answers to `gomodel`. That came
+    back as a requests traceback with the fix inside it, and no hint of the flag
+    that was wrong."""
+    import requests
+
+    def boom(url, **kw):
+        raise requests.exceptions.ConnectionError(
+            "HTTPConnectionPool(host='localhost', port=8080): Max retries exceeded")
+
+    monkeypatch.setattr(img_mod.requests, "post", boom)
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.send("post", "http://localhost:8080/v1/images/generations")
+    message = str(excinfo.value)
+    assert "ConnectionError" in message and "/v1/images/generations" in message
+
+
+def test_a_failed_download_hands_the_hosted_url_back(tmp_path, monkeypatch):
+    """A draw costs quota and takes a minute: losing it to a broken write, in a
+    traceback that names nothing, is the worst outcome this CLI can produce."""
+    import requests
+
+    class TornStream:
+        status_code = 200
+
+        def iter_content(self, size):
+            raise requests.exceptions.ChunkedEncodingError("peer closed connection")
+
+    monkeypatch.setattr(img_mod, "send", lambda method, url, **kw: TornStream())
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.save("https://hosted/1.png", str(tmp_path / "fox.png"))
+    assert "https://hosted/1.png" in str(excinfo.value)
+
+
+def test_a_download_that_answers_404_is_named(tmp_path, monkeypatch):
+    class Gone:
+        status_code = 404
+        text = "no such request"
+
+    monkeypatch.setattr(img_mod, "send", lambda method, url, **kw: Gone())
+    with pytest.raises(SystemExit) as excinfo:
+        img_mod.save("https://hosted/gone.png", str(tmp_path / "fox.png"))
+    assert "404" in str(excinfo.value)

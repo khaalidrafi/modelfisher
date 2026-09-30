@@ -25,6 +25,12 @@ Optional keys on any entry:
   "api_key_env"  env var holding the key (default {NAME_UPPER}_API_KEY)
   "media"        True for non-chat generators (image/video/audio): never probed,
                  never in a chat VM, reached via GoModel's passthrough route
+  "free_suffix"  the offer names its own free ids by a suffix ("-free", ":free"):
+                 cut the listing by it and probe nothing, since a probe from here
+                 only fails on a tier the listing already states
+  "client_only"  True when those models answer only inside their own client
+                 (OpenCode Zen): no VM, no aggregate pool, no other client's list
+                 — agents.py writes them into that client's own config instead
   "expires"      YYYY-MM-DD, last day of a temporary campaign — afterwards the
                  entry is dropped from config.yaml automatically
   "campaign"     label printed next to the expiry during sync
@@ -69,8 +75,18 @@ PROVIDERS = {
         "base_url": "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
     },
 
+    # OpenCode Zen. Its `-free` ids are free *inside OpenCode* and nowhere else:
+    # Zen is not one OpenAI-compatible API — per opencode.ai/docs/zen each model
+    # is served on its own endpoint with its own AI SDK package (/v1/responses +
+    # @ai-sdk/openai, /v1/messages + @ai-sdk/anthropic, /v1/chat/completions +
+    # @ai-sdk/openai-compatible, /v1/systemone for Jev), so a generic forward of a
+    # chat body fails. Hence client_only: the ids are caught from the listing and
+    # written into OpenCode's own config by agents.py, never into a gateway VM.
+    # Key: opencode.ai/auth -> Create API key -> OPENCODE_API_KEY.
     "opencode": {
         "base_url": "https://opencode.ai/zen/v1",
+        "client_only": True,
+        "free_suffix": "-free",
     },
 
     # --- Add more below ---
@@ -79,6 +95,12 @@ PROVIDERS = {
         "base_url": "https://api.b.ai/v1",
     },
 
+    # Its free ids carry a `:free` suffix, so the listing states the offer and
+    # nothing is probed; see "free_suffix" at the top of this file.
+    "tokenharbor": {
+        "base_url": "https://api.tokenharbor.ai/v1",
+        "free_suffix": ":free",
+    },
 
     "gmi": {
         "base_url": "https://api.gmi-serving.com/v1",

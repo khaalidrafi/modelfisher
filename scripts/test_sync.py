@@ -2174,6 +2174,11 @@ class TestSyncProviderNoProbe:
                 {"source": "free", "description": "all free", "strategy": "failover",
                  "targets": [{"model": "opencode/stale-free"},
                              {"model": "groq/m1"}]},
+                # Written by an older llmfisher, before `opencode` was declared
+                # client_only: a VM whose targets no gateway route can serve.
+                {"source": "opencode", "description": "All opencode models",
+                 "strategy": "round_robin",
+                 "targets": [{"model": "opencode/stale-free"}]},
             ],
         }
         result = sync_mod.sync_provider("opencode", self._prov(), config,
@@ -2190,15 +2195,19 @@ class TestSyncProviderNoProbe:
         assert entry["api_key"] == "${OPENCODE_API_KEY}"
         assert entry["base_url"] == "https://opencode.ai/zen/v1"
 
-    def test_creates_opencode_vm_only(self, monkeypatch, tmp_path):
+    def test_creates_no_vm_and_prunes_a_stale_one(self, monkeypatch, tmp_path):
+        """"Client-only" means no VM at all, not even a per-provider one.
+
+        Zen serves each model on its own endpoint with its own AI SDK package
+        (opencode.ai/docs/zen), so a generic OpenAI forward fails on it and a pool
+        naming those models is a list whose first call fails. The ids stay in
+        providers.opencode.models, which is where agents.py reads the OpenCode
+        block it writes.
+        """
         (tested, working, cached, _), config = self._run(monkeypatch, tmp_path)
-        vms = {vm["source"]: vm for vm in config["virtual_models"]}
-        assert "opencode" in vms
-        assert vms["opencode"]["targets"] == [
-            {"model": "opencode/deepseek-v4-flash-free"},
-            {"model": "opencode/mimo-v2.5-free"},
-        ]
-        assert vms["opencode"]["strategy"] == "round_robin"
+        vms = {vm["source"] for vm in config["virtual_models"]}
+        assert "opencode" not in vms
+        assert not any(v.startswith("opencode") for v in vms)
 
     def test_free_vm_has_no_opencode_targets(self, monkeypatch, tmp_path):
         (tested, working, cached, _), config = self._run(monkeypatch, tmp_path)
@@ -2212,7 +2221,8 @@ class TestSyncProviderNoProbe:
         assert working == 2
         assert "providers" not in config or "opencode" not in config.get("providers", {})
         vms = {vm["source"]: vm for vm in config["virtual_models"]}
-        assert "opencode" not in vms
+        # A dry run touches nothing — not even the stale VM it would prune.
+        assert "opencode" in vms
         # stale target still present in dry-run
         assert {"model": "opencode/stale-free"} in vms["free"]["targets"]
 
