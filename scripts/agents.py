@@ -138,7 +138,7 @@ def load_json(path: Path):
 
     Returns:
         dict  — parsed contents (may be {} for a valid empty config)
-        None  — existing file failed to parse (caller should back up before overwrite)
+        None  — existing file failed to parse (caller must back up and refuse)
         {}    — file does not exist
     """
     if not path.exists():
@@ -149,16 +149,27 @@ def load_json(path: Path):
         return None
 
 
-def _backup_if_unparsed(output_path: Path, parsed) -> None:
-    """If an existing config file failed to parse, back it up before overwriting."""
+def _backup_if_unparsed(output_path: Path, parsed) -> Optional[Path]:
+    """Back up an existing config that would not parse; return that backup.
+
+    None means there was nothing to lose: no file, or a file with no bytes in it.
+    A path means the opposite — a hand-edited config with settings in it that
+    llmfisher cannot read, so a caller must NOT go on to rebuild it from scratch.
+    Measured: one stray newline inside a generated model's `"id"` key (an
+    accidental keystroke in Emacs) made the whole OpenCode file invalid JSON, the
+    parse returned None, and the rebuild wrote a file holding only `$schema` and
+    the gomodel block — `instructions`, `model`, `small_model`, `snapshot`,
+    `watcher`, `compaction` and `enabled_providers` were all gone. A backup made
+    that recoverable, which is precisely why it must not happen again.
+    """
     if not output_path.exists() or parsed is not None:
-        return
+        return None
     try:
         raw = output_path.read_text(encoding="utf-8").strip()
     except OSError:
-        return
+        return None
     if not raw:
-        return  # empty file, nothing to preserve
+        return None  # empty file, nothing to preserve
     backup = output_path.with_suffix(
         output_path.suffix + f".bak.{datetime_stamp()}"
     )
@@ -173,6 +184,7 @@ def _backup_if_unparsed(output_path: Path, parsed) -> None:
         print(f"  ⚠️  Existing config failed to parse; backed up to {backup.name}")
     except OSError as e:
         print(f"  ⚠️  Could not back up unparseable config: {e}")
+    return backup
 
 
 def datetime_stamp() -> str:
@@ -314,10 +326,16 @@ def sync_opencode(config: dict, output_path: Path,
                   dry_run: bool = False) -> str:
     """Write the single gomodel provider into the OpenCode config."""
     del options  # no opencode-specific options yet
-    # Safety net: if the file exists but was unparseable, back it up before
-    # overwriting so no user settings are silently lost.
+    # A file we cannot read is not an empty file: back it up and refuse rather
+    # than rebuild it from scratch and drop the user's own keys.
     oc_config = load_json(output_path)
-    _backup_if_unparsed(output_path, oc_config)
+    backed_up = _backup_if_unparsed(output_path, oc_config)
+    if backed_up:
+        # `instructions`, `model`, `small_model`, `snapshot`, `watcher`,
+        # `compaction` and `enabled_providers` all live in this file beside ours.
+        raise RuntimeError(f"{output_path} does not parse — refusing to overwrite "
+                           f"a config that may hold your own settings "
+                           f"(kept as {backed_up.name}). Fix the JSON and re-run.")
     if oc_config is None:
         oc_config = {}
 
@@ -507,8 +525,20 @@ def set_default_model(goose_config_path: Path, model: str, dry_run: bool = False
     """Set GOOSE_PROVIDER/GOOSE_MODEL, preserving all other config keys."""
     config: Dict[str, Any] = {}
     if goose_config_path.exists():
-        with open(goose_config_path) as f:
-            config = yaml.safe_load(f) or {}
+        # `store_secret` already refuses to touch an unparseable secrets file, and
+        # for the same reason here: `or {}` would turn a YAML error into a silent
+        # rewrite that drops every other key the user set in goose's config.
+        try:
+            loaded = yaml.safe_load(goose_config_path.read_text(encoding="utf-8"))
+        except (yaml.YAMLError, OSError) as e:
+            raise RuntimeError(f"{goose_config_path} is not readable YAML "
+                               f"({type(e).__name__}) — not touching it") from e
+        if loaded is None:
+            loaded = {}  # an empty file is a config with nothing in it yet
+        if not isinstance(loaded, dict):
+            raise RuntimeError(f"{goose_config_path} does not hold a mapping "
+                               f"(got {type(loaded).__name__}) — not touching it")
+        config = loaded
     config["GOOSE_PROVIDER"] = GOOSE_PROVIDER_NAME
     config["GOOSE_MODEL"] = model
 
@@ -586,7 +616,14 @@ def sync_qoder(config: dict, output_path: Path,
     """
     del options  # no qoder-specific options yet
     settings = load_json(output_path)
-    _backup_if_unparsed(output_path, settings)
+    backed_up = _backup_if_unparsed(output_path, settings)
+    if backed_up:
+        # More reason to refuse here than anywhere: this file also holds the user's
+        # permissions, mcpServers, model name and their own providers, and a
+        # rebuild from scratch writes only the key we own.
+        raise RuntimeError(f"{output_path} does not parse — refusing to overwrite "
+                           f"a config that may hold your own settings "
+                           f"(kept as {backed_up.name}). Fix the JSON and re-run.")
     if settings is None:
         settings = {}
 

@@ -936,14 +936,29 @@ class TestSyncOpencodeConfig:
         assert "openai" in result["provider"]
         assert "gemini" in result["provider"]
 
-    def test_unparseable_config_backed_up(self, gomodel_config, tmp_path):
+    def test_unparseable_config_is_backed_up_and_refused(self, gomodel_config, tmp_path):
+        """A file we cannot read is not an empty file. Rebuilding it from scratch
+        writes only the keys we own — which is how a hand-edited OpenCode config
+        lost `model`, `small_model`, `instructions`, `enabled_providers` and the
+        rest, measured live. So: back up, then stop."""
         oc_path = tmp_path / "opencode.jsonc"
         original = "{ completely broken content"
         oc_path.write_text(original)
-        sync_opencode(gomodel_config, oc_path)
+        with pytest.raises(RuntimeError, match="does not parse"):
+            sync_opencode(gomodel_config, oc_path)
         backups = list(tmp_path.glob("opencode.jsonc.bak.*"))
         assert len(backups) == 1
         assert backups[0].read_text() == original
+        assert oc_path.read_text() == original  # untouched, still fixable in place
+
+    def test_empty_config_is_not_a_refusal(self, gomodel_config, tmp_path):
+        """No bytes = nothing to lose, so a 0-byte file is written through.
+        The refusal is only for content that might be a person's settings."""
+        oc_path = tmp_path / "opencode.jsonc"
+        oc_path.write_text("")
+        sync_opencode(gomodel_config, oc_path)
+        assert json.loads(oc_path.read_text())["provider"]["gomodel"]
+        assert not list(tmp_path.glob("opencode.jsonc.bak.*"))
 
     def test_schema_added(self, gomodel_config, tmp_path):
         oc_path = tmp_path / "opencode.jsonc"
@@ -1803,6 +1818,34 @@ class TestGooseSync:
         result = yaml.safe_load(goose_cfg.read_text())
         assert result["GOOSE_MODEL"] == "groq/m1"
 
+    def test_set_default_refuses_unreadable_yaml(self, tmp_path):
+        """`loaded or {}` would turn a YAML error into a silent rewrite that
+        drops every other key in goose's config — same class of loss, one file
+        over."""
+        goose_cfg = tmp_path / "goose_config.yaml"
+        original = "GOOSE_PROVIDER: [unclosed\n"
+        goose_cfg.write_text(original)
+        with pytest.raises(RuntimeError, match="not readable YAML"):
+            set_default_model(goose_cfg, "free")
+        assert goose_cfg.read_text() == original
+
+    def test_set_default_refuses_a_non_mapping(self, tmp_path):
+        """A scalar or list where a mapping belongs cannot hold keys, so writing
+        one means replacing the user's file, not editing it."""
+        goose_cfg = tmp_path / "goose_config.yaml"
+        goose_cfg.write_text("- just\n- a\n- list\n")
+        with pytest.raises(RuntimeError, match="does not hold a mapping"):
+            set_default_model(goose_cfg, "free")
+        assert goose_cfg.read_text() == "- just\n- a\n- list\n"
+
+    def test_set_default_accepts_an_empty_file(self, tmp_path):
+        """An empty file parses to None, which is a config with nothing in it yet
+        — not a refusal."""
+        goose_cfg = tmp_path / "goose_config.yaml"
+        goose_cfg.write_text("")
+        set_default_model(goose_cfg, "free")
+        assert yaml.safe_load(goose_cfg.read_text())["GOOSE_MODEL"] == "free"
+
     def test_dry_run_writes_nothing(self, gomodel_config, tmp_path):
         out = tmp_path / "gomodel.json"
         goose_cfg = tmp_path / "goose_config.yaml"
@@ -1905,6 +1948,20 @@ class TestQoderSync:
         sync_qoder(gomodel_config, out, {})
         providers = json.loads(out.read_text())["providers"]
         assert list(providers) == ["qoder-custom-aaaa", QODER_PROVIDER_ID]
+
+    def test_unparseable_settings_is_backed_up_and_refused(
+            self, gomodel_config, tmp_path, monkeypatch):
+        """Qoder's settings.json holds permissions, mcpServers, the active model
+        and the user's own providers, so a rebuild there writes ONE key over a
+        file that had many — worse than in OpenCode. Refuse instead."""
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / ".qoder" / "settings.json")
+        original = '{"permissions": {"trustDirectories": ["/home/me"]}'  # no close
+        out.write_text(original)
+        with pytest.raises(RuntimeError, match="does not parse"):
+            sync_qoder(gomodel_config, out, {})
+        assert out.read_text() == original
+        assert len(list((tmp_path / ".qoder").glob("settings.json.bak.*"))) == 1
 
     def test_dotfiles_opt_out_writes_only_the_real_path(
             self, gomodel_config, tmp_path, monkeypatch):
