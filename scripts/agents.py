@@ -36,7 +36,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 import yaml
 
-from providers import is_vm_excluded, is_image_model, IMAGE_SUFFIX
+from providers import (is_vm_excluded, is_image_model, is_client_only,
+                       is_systemone_model, IMAGE_SUFFIX)
 from sync_config import AGENTS, DOTFILES_DIR, WRITE_ORIGINAL_DIRS
 from sync import load_config, rule, C
 
@@ -52,6 +53,11 @@ DEFAULT_CONFIG = Path("config/config.yaml")
 # clobbers the user's live agent configs. Every user of these constants expands
 # at call time instead (see run_agents / sync_goose), so HOME is honoured.
 OPENCODE_OUTPUT = Path("~/.config/opencode/opencode.jsonc")
+
+# OpenCode's built-in Zen provider id, and the llmfisher provider name that feeds
+# it (opencode.ai/docs/models: a Zen model's full id is `opencode/<model-id>`, so
+# the two spellings are already the same string).
+ZEN_PROVIDER_ID = "opencode"
 
 GOOSE_OUTPUT = Path("~/.config/goose/custom_providers/gomodel.json")
 GOOSE_CONFIG = Path("~/.config/goose/config.yaml")
@@ -264,6 +270,45 @@ def save_json(data: dict, path: Path) -> None:
         f.write("\n")
 
 
+def build_zen_provider(config: dict) -> Optional[Dict[str, Any]]:
+    """OpenCode's own block for OpenCode Zen, or None when it should not exist.
+
+    Zen's `-free` ids are free INSIDE OpenCode and unreachable anywhere else, so
+    this is where they belong. `client_only: True` in sync_config.py is what routes
+    them here instead of into a gateway VM; without that flag the ids are an
+    ordinary provider's and belong in the gomodel block, not here.
+
+    The block names model ids and nothing else — no npm, no baseURL. Per
+    opencode.ai/docs/zen each Zen model is served on its own endpoint with its own
+    AI SDK package (/v1/responses + @ai-sdk/openai, /v1/messages +
+    @ai-sdk/anthropic, /v1/models/<id> + @ai-sdk/google, /v1/chat/completions +
+    @ai-sdk/openai-compatible), and OpenCode's built-in `opencode` provider already
+    knows that table; overriding it with one openai-compatible URL is precisely what
+    makes a generic forward fail. Credentials stay the user's: `/connect` stores the
+    Zen key in ~/.local/share/opencode/auth.json, so no secret passes through here.
+
+    A System One id (`jev-*-free`, endpoint /v1/systemone) is dropped — OpenCode
+    sends chat, and Zen's bare listing (id, created, owned_by only) states no
+    modality, so the name is the only evidence available.
+    """
+    if not is_client_only(ZEN_PROVIDER_ID):
+        return None
+    prov = (config.get("providers") or {}).get(ZEN_PROVIDER_ID)
+    if not isinstance(prov, dict):
+        return None
+    models: Dict[str, Any] = {}
+    for m in prov.get("models", []):
+        mid = m.get("id") if isinstance(m, dict) else m
+        if not mid or is_systemone_model(mid):
+            continue
+        if isinstance(m, dict) and is_image_model(m):
+            continue
+        models[str(mid)] = {"name": str(mid)}
+    if not models:
+        return None
+    return {"_generated_by": "llmfisher", "models": models}
+
+
 def sync_opencode(config: dict, output_path: Path,
                   options: Optional[Dict[str, Any]] = None,
                   dry_run: bool = False) -> str:
@@ -285,12 +330,30 @@ def sync_opencode(config: dict, output_path: Path,
         oc_config["provider"] = {}
     oc_config["provider"]["gomodel"] = build_gomodel_provider(config)
 
+    # Zen's free models are declared in config.yaml but callable only here, so this
+    # is the half that makes the catch usable.
+    zen = build_zen_provider(config)
+    if zen:
+        oc_config["provider"][ZEN_PROVIDER_ID] = zen
+        # `enabled_providers` is an allowlist: opencode.ai/docs/config — "When set,
+        # only the specified providers will be enabled and all others will be
+        # ignored". Without this the block above would sit in a file whose list
+        # names only gomodel and do nothing. Absent means everything is enabled, so
+        # no key is created, and nothing of the user's is ever removed.
+        allowed = oc_config.get("enabled_providers")
+        if isinstance(allowed, list) and ZEN_PROVIDER_ID not in allowed:
+            allowed.append(ZEN_PROVIDER_ID)
+            print(f"  {ZEN_PROVIDER_ID} added to enabled_providers "
+                  f"(an allowlist would have left the Zen block inert)")
+
     # Remove stale per-provider entries left by earlier runs of THIS script.
     # We own an entry if it carries our marker (new runs) or matches the legacy
     # gomodel signature (localhost baseURL, pre-marker runs). Never touch a
     # user's own provider, which has neither.
     for stale in list(oc_config.get("provider", {}).keys()):
-        if stale == "gomodel":
+        # `gomodel` always, and the Zen block while there is something to write —
+        # pruning what was just written would leave the file back where it started.
+        if stale == "gomodel" or (zen and stale == ZEN_PROVIDER_ID):
             continue
         entry = oc_config["provider"][stale]
         if not isinstance(entry, dict):
@@ -304,12 +367,13 @@ def sync_opencode(config: dict, output_path: Path,
             del oc_config["provider"][stale]
 
     total_models = len(oc_config["provider"]["gomodel"].get("models", {}))
-
+    # Two counts, because they are two routes: through the gateway, and Zen direct.
+    zen_note = f", {len(zen['models'])} Zen" if zen else ""
     if dry_run:
-        return f"[DRY RUN] would write {output_path} ({total_models} models)"
+        return f"[DRY RUN] would write {output_path} ({total_models} models{zen_note})"
 
     save_json(oc_config, output_path)
-    return f"{output_path} ({total_models} models)"
+    return f"{output_path} ({total_models} models{zen_note})"
 
 
 # --------------------------------------------------------------------------- #

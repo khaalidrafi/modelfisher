@@ -62,6 +62,7 @@ from sync import (
 from agents import (
     # opencode
     build_gomodel_provider,
+    build_zen_provider,
     load_json,
     save_json,
     sync_opencode,
@@ -954,6 +955,116 @@ class TestSyncOpencodeConfig:
         oc_path = tmp_path / "opencode.jsonc"
         sync_opencode(gomodel_config, oc_path, dry_run=True)
         assert not oc_path.exists()
+
+
+# --------------------------------------------------------------------------- #
+# OpenCode Zen: a client-only catch belongs in the client that can call it
+# --------------------------------------------------------------------------- #
+
+class TestSyncOpencodeZen:
+    """`"client_only": True` in sync_config.py routes Zen's `-free` ids here.
+
+    The reason is read off the docs, not inferred from a failure: opencode.ai/docs
+    /zen serves each model on its own endpoint with its own AI SDK package
+    (/v1/responses, /v1/messages, /v1/models/<id>, /v1/chat/completions), so one
+    generic OpenAI forward cannot reach them — while OpenCode's built-in `opencode`
+    provider, which knows that table, can.
+    """
+
+    @pytest.fixture
+    def zen_config(self):
+        return {
+            "providers": {
+                "groq": {"models": [{"id": "llama-3.1-8b"}]},
+                "opencode": {"models": [
+                    {"id": "mimo-v2.5-free"},
+                    {"id": "nemotron-3-ultra-free"},
+                    # Zen's listing states no modality for any model, so the name is
+                    # the only evidence that this one answers /v1/systemone and never
+                    # a chat completion.
+                    {"id": "jev-1.13-free"},
+                    {"id": "hidden-generator",
+                     "metadata": {"modes": ["image_generation"]}},
+                ]},
+            },
+            "virtual_models": [{"source": "free", "description": "all free"}],
+        }
+
+    def test_names_the_chat_free_ids_and_nothing_else(self, zen_config):
+        zen = build_zen_provider(zen_config)
+        assert sorted(zen["models"]) == ["mimo-v2.5-free", "nemotron-3-ultra-free"]
+        assert zen["_generated_by"] == "llmfisher"
+
+    def test_it_names_ids_only_because_zen_has_no_single_endpoint(self, zen_config):
+        """No npm, no baseURL: overriding Zen's per-model routing is the bug."""
+        zen = build_zen_provider(zen_config)
+        assert "options" not in zen and "npm" not in zen and "baseURL" not in str(zen)
+
+    def test_no_zen_block_without_the_client_only_flag(self, zen_config, monkeypatch):
+        """An ordinary provider's ids go to the gateway block, not here — the flag
+        is what decides, not the provider's name."""
+        monkeypatch.setattr("providers.PROVIDERS", {"opencode": {"base_url": "x"}})
+        assert build_zen_provider(zen_config) is None
+
+    def test_no_block_when_nothing_was_caught(self):
+        for cfg in ({"providers": {}}, {"providers": {"opencode": {"models": []}}},
+                    {"providers": {"opencode": {"models": [{"id": "jev-1.13-free"}]}}}):
+            assert build_zen_provider(cfg) is None
+
+    def test_the_gateway_block_never_holds_a_client_only_id(self, zen_config):
+        """One catch, two routes: gomodel lists groq, Zen lists its own."""
+        assert not any(m.startswith("opencode/")
+                       for m in build_gomodel_provider(zen_config)["models"])
+
+    def test_sync_writes_both_blocks_and_counts_them_apart(self, zen_config, tmp_path):
+        oc_path = tmp_path / "opencode.jsonc"
+        note = sync_opencode(zen_config, oc_path)
+        result = json.loads(oc_path.read_text())
+        assert sorted(result["provider"]) == ["gomodel", "opencode"]
+        # gomodel holds groq/llama-3.1-8b plus the `free` VM; Zen holds its own two.
+        assert "2 models, 2 Zen" in note
+
+    def test_an_enabled_providers_allowlist_learns_our_id_and_keeps_the_rest(
+            self, zen_config, tmp_path):
+        """opencode.ai/docs/config: "When set, only the specified providers will be
+        enabled and all others will be ignored" — so a block for a provider the
+        allowlist omits is a block that does nothing."""
+        oc_path = tmp_path / "opencode.jsonc"
+        oc_path.write_text(json.dumps({"enabled_providers": ["gomodel", "anthropic"]}))
+        sync_opencode(zen_config, oc_path)
+        assert json.loads(oc_path.read_text())["enabled_providers"] == [
+            "gomodel", "anthropic", "opencode"]
+
+    def test_no_allowlist_is_invented_when_the_user_set_none(self, zen_config, tmp_path):
+        """Absent means every provider is enabled, so writing the key would narrow
+        the user's config rather than extend it."""
+        oc_path = tmp_path / "opencode.jsonc"
+        sync_opencode(zen_config, oc_path)
+        assert "enabled_providers" not in json.loads(oc_path.read_text())
+
+    def test_the_block_survives_its_own_stale_prune(self, zen_config, tmp_path):
+        """The prune deletes any entry carrying our marker except the ones just
+        written, so a second run must not delete the first one's Zen block."""
+        oc_path = tmp_path / "opencode.jsonc"
+        sync_opencode(zen_config, oc_path)
+        sync_opencode(zen_config, oc_path)
+        assert "opencode" in json.loads(oc_path.read_text())["provider"]
+
+    def test_a_stale_block_goes_when_the_catch_does(self, zen_config, tmp_path):
+        oc_path = tmp_path / "opencode.jsonc"
+        sync_opencode(zen_config, oc_path)
+        del zen_config["providers"]["opencode"]
+        sync_opencode(zen_config, oc_path)
+        assert "opencode" not in json.loads(oc_path.read_text())["provider"]
+
+    def test_a_systemone_id_is_named_by_the_name_only(self):
+        """Documented in Zen's own table; the listing carries no modality."""
+        from providers import is_systemone_model
+        assert is_systemone_model("jev-1.13-free") is True
+        assert is_systemone_model("JEV-1.13") is True
+        for chat in ("mimo-v2.5-free", "nemotron-3.5-lightning-free",
+                     "deepseek-v4-flash-free", "space-bunny-free", "longcat-2.5"):
+            assert is_systemone_model(chat) is False
 
 
 # --------------------------------------------------------------------------- #
