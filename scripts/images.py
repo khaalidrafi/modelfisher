@@ -110,7 +110,8 @@ def choose_target(args: argparse.Namespace, config: Dict[str, Any],
     Kinds are `pool` (an `-image` virtual model), `model` (`provider/id`) and
     `media` (a passthrough provider). With nothing named, an `-image` pool wins
     over a media provider: the documented endpoint, with the gateway's own
-    allowlist, budgets and rate limits on it, beats a beta passthrough.
+    allowlist, budgets and rate limits on it, beats a beta passthrough. With a
+    name NAMED, a media provider wins its own name: see the comment below.
     """
     targets = gateway_targets(config)
     pools = [name for name, kind in targets.items() if kind == "pool"]
@@ -118,6 +119,13 @@ def choose_target(args: argparse.Namespace, config: Dict[str, Any],
     model = getattr(args, "model", None)
 
     if not wanted:
+        if model:
+            # A bare model id means nothing without its provider: naming one and
+            # drawing from `free-image` anyway would be a command that lied.
+            raise SystemExit(
+                f"error: --model {model} needs the provider too. Use "
+                f"--target <provider>/{model}, or --target <provider> for its "
+                f"-image pool.")
         if "free" + IMAGE_SUFFIX in targets:
             return "pool", "free" + IMAGE_SUFFIX
         if pools:
@@ -131,16 +139,32 @@ def choose_target(args: argparse.Namespace, config: Dict[str, Any],
                          'image models, or add a media provider to sync_config.py '
                          'with "media": True.')
 
-    if wanted in targets:
-        return targets[wanted], wanted
+    # A declared media provider wins its own name before any pool can take it:
+    # the pool would be sent to /v1/images/generations, which cannot serve that
+    # provider at all (its base_url is its own job queue), so the name a person
+    # types must keep meaning the route that actually works. `build_image_vms`
+    # already refuses to name a pool after a provider; this is the same rule read
+    # from the other side.
     if wanted in media:
         return "media", wanted
+    # `--target gemini --model gemini-3-pro-image` names one model, and that
+    # reading has to come before the bare-name ones below: a provider's name also
+    # resolves (to its pool), so checking it first would silently ignore the
+    # --model and draw from the whole pool.
+    if model and wanted not in targets:
+        composed = f"{wanted}/{model}"
+        if composed in targets:
+            return "model", composed
+        raise SystemExit(
+            f"error: '{composed}' is not a model the gateway declares. "
+            f"{wanted} serves: "
+            f"{', '.join(sorted(n for n in targets if n.startswith(wanted + '/'))) or 'nothing caught'}")
+    if wanted in targets:
+        return targets[wanted], wanted
     # A provider's own name means its image pool — the pool is exactly "the
     # generators of that provider", and it is the name to type.
     if wanted in (config.get("providers") or {}) and wanted + IMAGE_SUFFIX in targets:
         return "pool", wanted + IMAGE_SUFFIX
-    if model and f"{wanted}/{model}" in targets:
-        return "model", f"{wanted}/{model}"
     raise SystemExit(f"error: '{wanted}' cannot draw. Image pools: "
                      f"{', '.join(sorted(pools)) or 'none'}; models: "
                      f"{', '.join(sorted(n for n, k in targets.items() if k == 'model')) or 'none'}; "
@@ -179,24 +203,59 @@ def reply_image_url(reply: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]
 
     OpenAI's `data[]` on the image endpoint, GMI's `outcome.media_urls[]` on the
     passthrough — one reader, because the caller saves the picture either way.
+    Neither branch trusts the shape: a provider that answers 200 with
+    `"outcome": "queued"` is a reply with no picture, not an AttributeError, and a
+    media_urls entry that is a bare URL string is still a picture.
     """
     data = reply.get("data")
     if isinstance(data, list) and data and isinstance(data[0], dict):
         first = data[0]
         return first.get("url") or None, first.get("b64_json") or None
-    for media in (reply.get("outcome") or {}).get("media_urls") or []:
-        if media.get("url"):
-            return media["url"], None
+    outcome = reply.get("outcome")
+    media_urls = outcome.get("media_urls") if isinstance(outcome, dict) else None
+    for media in media_urls or []:
+        url = media.get("url") if isinstance(media, dict) else media
+        if isinstance(url, str) and url:
+            return url, None
     return None, None
+
+
+def reply_json(resp: Any) -> Dict[str, Any]:
+    """A response's JSON, or a named error instead of a traceback.
+
+    A gateway behind a proxy answers a 200 with an HTML page often enough (a
+    captive login, a bad-gateway splash that still returns 200) that
+    `JSONDecodeError` is a report a user cannot act on.
+    """
+    try:
+        return resp.json()
+    except ValueError:
+        raise SystemExit(f"error: {resp.status_code} from {resp.url} was not JSON: "
+                         f"{resp.text.strip()[:300]}")
+
+
+def send(method: str, url: str, **kwargs) -> Any:
+    """One requests call, with a transport failure turned into a sentence.
+
+    `--gateway` aimed at a port nothing listens on (the usual mistake inside
+    `docker compose run`, where the host is `gomodel`, not `localhost`) is a
+    report a person can act on, not a requests traceback.
+    """
+    try:
+        return getattr(requests, method)(url, **kwargs)
+    except requests.exceptions.RequestException as exc:
+        report = " ".join(str(exc).splitlines())[:200]
+        raise SystemExit(f"error: {method.upper()} {url} failed: "
+                         f"{exc.__class__.__name__}: {report}")
 
 
 def post_json(url: str, headers: Dict[str, str], body: Dict[str, Any],
               timeout: int) -> Dict[str, Any]:
     """One POST of JSON, answered as JSON, with the provider's error printed."""
-    r = requests.post(url, headers=headers, data=json.dumps(body), timeout=timeout)
+    r = send("post", url, headers=headers, data=json.dumps(body), timeout=timeout)
     if r.status_code >= 400:
         raise SystemExit(f"error: {r.status_code} from {url}\n{r.text.strip()[:500]}")
-    return r.json()
+    return reply_json(r)
 
 
 def bearer_headers(api_key: str) -> Dict[str, str]:
@@ -205,16 +264,42 @@ def bearer_headers(api_key: str) -> Dict[str, str]:
 
 
 def target_path(dest: str) -> str:
-    """Expand `dest` and make its parent, so a write never dies on a missing dir."""
+    """Expand `dest` and make its parent, so a write never dies on a missing dir.
+
+    `--out` is typed by a person, so the two shapes that used to raise a raw
+    OSError are named instead: a directory (`~/Pictures/`) and a parent that is
+    itself a file (`--out fox/out.png` after `--out fox` wrote a file there).
+    """
     dest = os.path.expanduser(dest)
-    os.makedirs(os.path.dirname(os.path.abspath(dest)) or ".", exist_ok=True)
+    if os.path.isdir(dest):
+        raise SystemExit(f"error: --out '{dest}' is a directory; name a file inside it")
+    parent = os.path.dirname(os.path.abspath(dest)) or "."
+    if os.path.exists(parent) and not os.path.isdir(parent):
+        raise SystemExit(f"error: --out '{dest}': '{parent}' is not a directory")
+    os.makedirs(parent, exist_ok=True)
     return dest
+
+
+def check_references(references: Optional[List[str]]) -> None:
+    """A reference has to be a URL, on either route.
+
+    Both bodies send the string to the provider, which fetches it; a local path
+    is a file the provider cannot see, and GMI's passthrough used to accept one
+    silently and answer with its own opaque failure days later.
+    """
+    for reference in references or []:
+        if not str(reference).startswith(("http://", "https://")):
+            raise SystemExit(
+                f"error: '{reference}' is a local file. A picture that lives on this "
+                f"disk goes to /v1/images/edits (multipart); both routes here send the "
+                f"provider a URL it fetches itself.")
 
 
 def draw_through_gateway(target: str, prompt: str, *, gateway: str, timeout: int,
                          out: Optional[str] = None, key: Optional[str] = None,
                          size: Optional[str] = None, seed: Optional[int] = None,
                          references: Optional[List[str]] = None,
+                         show_reply: bool = False,
                          post: Optional[Any] = None) -> str:
     """Draw on /v1/images/generations and save it; returns the file path.
 
@@ -225,17 +310,14 @@ def draw_through_gateway(target: str, prompt: str, *, gateway: str, timeout: int
     api_key = key if key is not None else os.getenv("GOMODEL_MASTER_KEY", "")
     if not api_key:
         raise SystemExit("error: GOMODEL_MASTER_KEY is not set")
-    for reference in references or []:
-        if not str(reference).startswith(("http://", "https://")):
-            raise SystemExit(
-                f"error: '{reference}' is a local file. A picture that lives on this "
-                f"disk goes to /v1/images/edits (multipart); this route sends the "
-                f"provider a URL it fetches itself.")
+    check_references(references)
     body = build_gateway_request(target, prompt, size=size, seed=seed,
                                  references=references or None)
     reply = send(generations_url(gateway), headers=bearer_headers(api_key),
                  body=body, timeout=timeout)
 
+    if show_reply:
+        print(json.dumps(reply, indent=2))
     url, b64 = reply_image_url(reply or {})
     if not url and not b64:
         raise SystemExit(f"error: reply had no image: {json.dumps(reply)[:400]}")
@@ -261,7 +343,9 @@ def build_request(model_id: str, prompt: str, size: Optional[str] = None,
         # The API accepts up to 5 reference image URLs; a single one may be a
         # bare string, several must be a list — keep that shape explicit.
         payload["image"] = references[0] if len(references) == 1 else references
-    if seed:
+    if seed is not None:
+        # 0 is a seed: `if seed:` would drop exactly the value a person types to
+        # ask for the default-free reproducible run, silently drawing instead.
         payload["seed"] = seed
     return {"model": model_id, "payload": payload}
 
@@ -308,11 +392,13 @@ def generate(prov: Dict[str, Any], model_id: str, prompt: str, *,
     API is documented as async for other models, and a queued answer here would
     otherwise be reported as a failure.
     """
+    check_references(references)
     body = build_request(model_id, prompt, size=size, seed=seed, references=references)
     hdrs = headers_for(prov, gateway, direct)
     url = endpoint_for(prov, gateway, direct, "requests")
 
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     reply = post_json(url, hdrs, body, timeout)
 
     while reply.get("status") not in (TERMINAL_OK, *TERMINAL_BAD):
@@ -321,22 +407,37 @@ def generate(prov: Dict[str, Any], model_id: str, prompt: str, *,
             raise SystemExit(f"error: no request_id in reply: {reply}")
         remaining = int(deadline - time.monotonic())
         if remaining <= 0:
-            raise SystemExit(f"error: still {reply.get('status')} after {timeout}s")
+            # The submit is inside this budget, so saying "{timeout}s" here would
+            # blame the polling for time the POST already spent.
+            raise SystemExit(f"error: still {reply.get('status')} after "
+                             f"{int(time.monotonic() - started)}s of the "
+                             f"{timeout}s --timeout budget")
         time.sleep(min(poll_interval, remaining))
-        pr = requests.get(endpoint_for(prov, gateway, direct, f"requests/{request_id}"),
-                          headers=hdrs, timeout=min(30, remaining))
-        reply = pr.json()
+        pr = send("get", endpoint_for(prov, gateway, direct, f"requests/{request_id}"),
+                  headers=hdrs, timeout=min(30, remaining))
+        if pr.status_code >= 400:
+            raise SystemExit(f"error: {pr.status_code} polling request {request_id}\n"
+                             f"{pr.text.strip()[:500]}")
+        reply = reply_json(pr)
     return reply
 
 
 def save(url: str, dest: str, timeout: int = 60) -> str:
     """Download the generated image to dest (expanded, parent created)."""
     dest = target_path(dest)
-    r = requests.get(url, timeout=timeout, stream=True)
-    r.raise_for_status()
-    with open(dest, "wb") as fh:
-        for chunk in r.iter_content(1 << 14):
-            fh.write(chunk)
+    r = send("get", url, timeout=timeout, stream=True)
+    if r.status_code >= 400:
+        raise SystemExit(f"error: {r.status_code} downloading {url}\n"
+                         f"{r.text.strip()[:300]}")
+    try:
+        with open(dest, "wb") as fh:
+            for chunk in r.iter_content(1 << 14):
+                fh.write(chunk)
+    except (OSError, requests.exceptions.RequestException) as exc:
+        # A draw costs quota and takes a minute, so a failed write must hand back
+        # the hosted URL rather than lose the picture in a traceback.
+        raise SystemExit(f"error: '{dest}' could not be written "
+                         f"({exc.__class__.__name__}) — the picture is still at {url}")
     return dest
 
 
@@ -451,7 +552,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     print(f"{name} via {args.gateway}/v1/images/generations")
     path = draw_through_gateway(name, args.prompt, gateway=args.gateway,
                                 timeout=args.timeout, out=dest, size=args.size,
-                                seed=args.seed, references=args.reference or None)
+                                seed=args.seed, references=args.reference or None,
+                                show_reply=args.json)
     print(f"saved {path}  ({os.path.getsize(path)} bytes)")
 
 

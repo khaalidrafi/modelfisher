@@ -144,7 +144,7 @@ reachable solely by hand-declaring a media provider and calling it through the
 passthrough above. Provider listings do report generators — Gemini lists
 `gemini-3-pro-image`, Cloudflare lists `@cf/.../flux-1-schnell`, a proxy lists
 `gpt-image-2` — so the sync now sees them too. Three rules hold it together, and
-`scripts/test_image_models.py` (69 tests) is their spec.
+`scripts/test_image_models.py` (92 tests) is their spec.
 
 **1. Detection reads *output* capability, never input.** `is_image_model()` asks
 one question: does this model emit images? A model that *accepts* images is a
@@ -193,7 +193,17 @@ false. Naming consequence to expect: a family already called
 invariant, not cosmetics, so a second one is never invented for looks. A pool with
 no generators is not created, and a sibling whose generators disappeared is
 pruned — but never a name matching a declared provider (`gmi-image` is a
-provider, not a pool). **Strategy is `round_robin`, not `failover`**, including
+provider, not a pool). **A declared provider's name is authoritative, and that is
+one rule read from three places**: `pool()` inside `build_image_vms` refuses to
+write a pool over it and prints the skip (so a user is never left hunting a missing
+pool in `config.yaml`), `images.py → choose_target` sends a name that is both a
+media provider and a stale pool to the **passthrough** (the route that actually
+answers for it), and `image_pool_violations()` exempts a provider's own VM from the
+chat-in-`-image` direction (provider `x-image` legitimately has a per-provider
+CHAT VM called `x-image`) while still flagging a generator inside it. The shape
+this caught: `sync_config.py` declares `gmi-image`, so provider `gmi` with a caught
+generator wanted the sibling `gmi-image` — which would have hijacked the very name
+the campaign's passthrough is typed with. **Strategy is `round_robin`, not `failover`**, including
 for benchmark siblings (which inherit the *provider set*, never a ranking — AA
 scores no image model here): GoModel's own image docs say the images endpoints
 have no failover, no guardrails and no response cache, and that modes/categories
@@ -212,15 +222,39 @@ two routes from one command: `--list` prints both, `--target` picks (a pool, a
 provider → its pool, a `provider/model`, or a media provider), and the media
 passthrough branch is preserved untouched. `--direct` refuses for a caught model
 — only the gateway knows a builtin provider's URL. A `--reference` must be a URL
-the *provider* fetches; a local file is refused with a pointer to
+the *provider* fetches on **either** route (`check_references()` is called by both
+`draw_through_gateway` and `generate`); a local file is refused with a pointer to
 `/v1/images/edits`, which is the multipart route.
+
+**`choose_target` reads a typed name strictly, and says so.** Order matters and
+each step is a refusal to guess: a media provider wins its own name (before any
+pool, so `--target gmi-image` keeps meaning the passthrough that works even if a
+`config.yaml` written before the pool guard holds a `gmi-image` pool); a
+`--target <provider> --model <id>` pair means **that one model**, checked before
+the bare provider name resolves to its pool, because otherwise `--model` was
+silently dropped; a `--model` with no `--target` is refused outright (a bare id
+names no provider, and defaulting to `free-image` would be a command that lied);
+an unknown name is printed back with every name that does exist. `--json` prints
+the raw reply on **both** routes (it used to be honoured only on the passthrough).
+`--seed 0` is sent as a seed on both routes — `if seed:` threw away exactly the
+value that pins a run. A response that is not JSON, or a poll whose GET failed,
+is a `SystemExit` naming the status and a body snippet, never a traceback; so is
+`--out` naming a directory or a path whose parent is a file. `reply_image_url`
+trusts no shape: `"outcome": "queued"` is no picture, and a `media_urls` entry
+that is a bare URL string is still one.
 
 **Free-tier discipline applies to the image too.** OpenRouter *bills* image output
 even on a `:free` id, so `openrouter_image_is_free()` keeps a generator only when
-its `pricing` block is **non-empty and every field zero** — `"-1"` (unpublished)
-and a missing block are both refused, because silence about a price is not
-evidence of a free one. Measured: every OpenRouter image model is paid, so
-OpenRouter contributes none.
+its `pricing` block is **a non-empty object, names an image price**
+(`IMAGE_PRICE_KEYS` = `image` / `image_output`) **and every field is zero** —
+`"-1"` (unpublished), a missing block and a block stating only prompt/completion
+are all refused, because silence about a price is not evidence of a free one, and
+an all-zero chat price says nothing about a draw. A `pricing` that is not an
+object (a listing answering `"pricing": "0"`) is refused too rather than raising
+`AttributeError` inside `split_models` — which runs on the sync's main path, where
+`sync.py` catches nothing but KeyboardInterrupt, so one bad row used to abort the
+whole run with no config written. Measured: every OpenRouter image model is paid,
+so OpenRouter contributes none.
 
 Measured live (canonical `docker compose build` → `run`, after a rebuild — the image
 bakes `scripts/`):
