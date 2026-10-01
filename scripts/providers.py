@@ -142,13 +142,15 @@ def model_config_entry(m: Dict[str, Any]) -> Dict[str, Any]:
 #   "free_suffix": "-free"   the offer states which of its ids are free, so the
 #                            listing is cut by that suffix and nothing is probed
 #                            (a probe of one of these from here only fails).
-#   "client_only": True      those models answer only inside their own client
-#                            (OpenCode Zen), so the provider keeps its
-#                            `providers.<name>` block in config.yaml — allowlist
-#                            mode checks the model field of a chat body — but gets
-#                            no VM, no place in any aggregate pool and no entry in
-#                            another client's model list. agents.py writes them
-#                            into that client's own config instead.
+#   "client_only": True      those models answer only inside their own client,
+#                            so the provider keeps its `providers.<name>` block in
+#                            config.yaml — allowlist mode checks the model field of
+#                            a chat body — but gets no VM, no place in any aggregate
+#                            pool and no entry in another client's model list.
+#                            agents.py writes them into that client's own config.
+#   "aggregate_vm_excluded"  the gateway does reach them, but the user kept them
+#                            out of `free`/cross-provider/benchmark: the provider
+#                            gets its own `<name>` VM and nothing more.
 #
 # OpenRouter is the one no-probe provider left in code: its free test is a price
 # check (`:free`, or a zero prompt+completion), which `filter_chat` already applies
@@ -197,22 +199,51 @@ def is_media(provider_name: str) -> bool:
 
     Read from the sync_config.py entry, so declaring `"media": True` there is the
     only thing a user has to write: every pool that is chat-only — the free VM,
-    cross-provider VMs, benchmark VMs, agent configs — then excludes it, because
-    they all ask `is_vm_excluded`.
+    cross-provider VMs, benchmark VMs — then excludes it, because they all ask
+    `is_vm_excluded`, and so do the client model lists through `is_client_excluded`.
     """
     cfg = PROVIDERS.get(provider_name)
     return bool(isinstance(cfg, dict) and cfg.get("media"))
 
 
+def is_aggregate_excluded(provider_name: str) -> bool:
+    """True for a provider the user kept out of the shared pools by request.
+
+    `"aggregate_vm_excluded": True` in sync_config.py. Unlike `client_only` the
+    models ARE reachable through the gateway — the flag says only that they must
+    not be diluted into `free`, cross-provider, benchmark or multimodal pools,
+    so the provider keeps its own `<name>` VM and nothing more. OpenCode Zen is
+    the case: its `-free` ids are a quota of their own, and a round robin over
+    every free model would spend them where the user never pointed.
+    """
+    cfg = PROVIDERS.get(provider_name)
+    return bool(isinstance(cfg, dict) and cfg.get("aggregate_vm_excluded"))
+
+
 def is_vm_excluded(provider_name: str) -> bool:
     """True if this provider's models must stay out of aggregate VMs.
 
-    Two reasons, both declared in sync_config.py: the models are not chat models
-    at all (`media`), or they are chat models that answer only inside their own
-    client (`client_only`). Either way a chat pool naming them is a list whose
-    first call fails.
+    Three reasons, all declared in sync_config.py: the models are not chat
+    models at all (`media`), they answer only inside their own client
+    (`client_only`), or the user opted them out of the shared pools while still
+    routing them through the gateway (`aggregate_vm_excluded`). A pool naming the
+    first two is a list whose first call fails; a pool naming the third is a
+    quota spent in the wrong place.
     """
-    return is_client_only(provider_name) or is_media(provider_name)
+    return (is_media(provider_name) or is_client_only(provider_name)
+            or is_aggregate_excluded(provider_name))
+
+
+def is_client_excluded(name: str) -> bool:
+    """True when no chat client may be offered this provider or this VM.
+
+    The question agents.py asks, and it is NOT the one above: an
+    aggregate-excluded provider is unreachable nowhere — its own VM is written
+    precisely so a client can be pointed at it. Only a model with no chat route
+    (media) or no route outside its own client (client_only) is kept from every
+    client's model list.
+    """
+    return is_media(name) or is_client_only(name)
 
 
 # Client-tier model name segments that benchmark leaderboards don't include
@@ -778,6 +809,13 @@ def filter_chat(provider_name: str, models: List[Dict]) -> List[Dict]:
     # filter every flow passes through.
     models = [m for m in models if not is_image_model(m)]
 
+    # A System One id (Zen's `jev-*-free`, served on /v1/systemone) is a decision
+    # API, not a chat route: a client offered it would POST a chat body to an
+    # endpoint that answers typed judgments. Same reason as the gate above, and
+    # the same evidence problem — Zen's listing states no modality, so the name
+    # is all there is.
+    models = [m for m in models if not is_systemone_model(m["id"])]
+
     if provider_name == "gemini":
         return [m for m in models
                 if not any(k in m["id"].lower() for k in GEMINI_EXCLUDE)]
@@ -1221,6 +1259,20 @@ def update_provider_targets_in_vm(vm: dict, provider_prefix: str, new_targets: L
     vm["targets"].extend(new_targets)
 
 
+def put_in_free_vm(provider_name: str, vm: dict, models: List[Dict]) -> None:
+    """Write this provider's chat models into the shared `free` VM.
+
+    One helper because three flows (hardcoded, no-probe, probed) write that pool
+    and must apply the same rule: a provider the gateway reaches but the user
+    kept out of the shared pools (`aggregate_vm_excluded`) contributes nothing —
+    and its stale targets are cleared, so the flag heals a config written without
+    it. The other pools ask `is_vm_excluded` themselves.
+    """
+    targets = ([] if is_vm_excluded(provider_name)
+               else [{"model": f"{provider_name}/{m['id']}"} for m in models])
+    update_provider_targets_in_vm(vm, f"{provider_name}/", targets)
+
+
 
 
 
@@ -1379,8 +1431,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
                     update_provider_targets_in_vm(vm, f"{name}/", [])
         else:
             free_vm = get_or_create_vm(vms, "free", "All free chat models from all providers")
-            update_provider_targets_in_vm(free_vm, f"{name}/",
-                                          [{"model": f"{name}/{m['id']}"} for m in vm_models])
+            put_in_free_vm(name, free_vm, vm_models)
 
             # "<provider>" VM (exclude harness models)
             prov_vm = get_or_create_vm(vms, name, f"All working {name} models")
@@ -1538,12 +1589,11 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             vm_models = [m for m in regular_models if m["id"] != "openrouter/free"]
             free_vm = get_or_create_vm(config["virtual_models"], "free",
                                        "All free chat models from all providers")
-            update_provider_targets_in_vm(free_vm, f"{name}/",
-                                          [{"model": f"{name}/{m['id']}"} for m in vm_models])
+            put_in_free_vm(name, free_vm, vm_models)
         else:
-            # Client-only (OpenCode Zen): drop any VM this provider had before the
-            # name was declared client-only — the live config.yaml carried an
-            # `opencode` VM whose targets no route can serve.
+            # Client-only: drop any VM this provider had before the name was
+            # declared client-only — the live config.yaml carried an `opencode` VM
+            # whose targets no route could serve.
             owned = {name, f"{name}-agent"}
             vms[:] = [vm for vm in vms
                       if not (isinstance(vm, dict) and vm.get("source") in owned)]
@@ -1779,8 +1829,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
     if working_models:
         # "free" VM
         free_vm = get_or_create_vm(vms, "free", "All free chat models from all providers")
-        update_provider_targets_in_vm(free_vm, f"{name}/",
-                                      [{"model": f"{name}/{m['id']}"} for m in vm_models])
+        put_in_free_vm(name, free_vm, vm_models)
 
         # "<provider>" VM
         prov_vm = get_or_create_vm(vms, name, f"All working {name} models")
@@ -2145,9 +2194,9 @@ def poolable_image_models(config: dict) -> Dict[str, List[str]]:
     The one filter both callers need: `build_image_vms` pools them, and
     `images.py` lists them as the targets a person can type. A provider GoModel
     cannot reach with an image request is absent here and so absent everywhere —
-    `is_vm_excluded` names both shapes, a client-only provider (opencode) and a
-    passthrough-only media one (gmi-image), the latter because its `base_url` is
-    its own job queue rather than an OpenAI-shaped API.
+    `is_vm_excluded` names every shape it keeps out: a client-only provider, a
+    passthrough-only media one (gmi-image, whose `base_url` is its own job queue
+    rather than an OpenAI-shaped API), and one the user confined to its own VM.
     """
     return {name: models for name, models in declared_image_models(config).items()
             if not is_vm_excluded(name)}

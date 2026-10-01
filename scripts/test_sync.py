@@ -551,6 +551,14 @@ class TestFilterChat:
         result = filter_chat("cloudflare", models)
         assert len(result) == 1
 
+    def test_systemone_is_not_a_chat_model(self):
+        """Zen lists `jev-*-free`, which answers /v1/systemone and never a chat
+        completion. Declaring it under a chat provider would put a decision API in
+        every client's model list, so it is cut at the same gate as a generator."""
+        models = [{"id": "mimo-v2.5-free", "description": "chat"},
+                  {"id": "jev-1.13-free", "description": "Jev 1.13 Free"}]
+        assert [m["id"] for m in filter_chat("opencode", models)] == ["mimo-v2.5-free"]
+
 
 # --------------------------------------------------------------------------- #
 # build_cross_provider_vms
@@ -593,6 +601,23 @@ class TestBuildCrossProviderVms:
         count = build_cross_provider_vms(config)
         assert count == 0
         assert len(config["virtual_models"]) == 0
+
+    def test_an_aggregate_excluded_provider_never_shares_a_pool(self, monkeypatch):
+        """The isolation has to hold where a model name matches across providers:
+        an excluded provider's id may not drag a cross-provider pool onto a route
+        the user kept separate. `build_target_map` asks `is_vm_excluded`, so the
+        provider contributes no target at all."""
+        monkeypatch.setattr("providers.PROVIDERS",
+                            {"opencode": {"aggregate_vm_excluded": True}})
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "llama-3.1-8b"}]},
+                "opencode": {"models": [{"id": "llama-3.1-8b"}]},
+            },
+            "virtual_models": [],
+        }
+        assert build_cross_provider_vms(config) == 0
+        assert config["virtual_models"] == []
 
     def test_multiple_providers(self):
         config = {
@@ -973,18 +998,31 @@ class TestSyncOpencodeConfig:
 
 
 # --------------------------------------------------------------------------- #
-# OpenCode Zen: a client-only catch belongs in the client that can call it
+# OpenCode Zen declared client-only: the catch belongs in the client that can call it
 # --------------------------------------------------------------------------- #
 
 class TestSyncOpencodeZen:
     """`"client_only": True` in sync_config.py routes Zen's `-free` ids here.
 
-    The reason is read off the docs, not inferred from a failure: opencode.ai/docs
-    /zen serves each model on its own endpoint with its own AI SDK package
-    (/v1/responses, /v1/messages, /v1/models/<id>, /v1/chat/completions), so one
-    generic OpenAI forward cannot reach them — while OpenCode's built-in `opencode`
-    provider, which knows that table, can.
+    The registry does not declare that flag today — Zen is gateway-routed into its
+    own isolated `opencode` VM (see `aggregate_vm_excluded`) — but the branch stays
+    supported, because which of the two a provider is is the user's call to make in
+    sync_config.py and not something this code should hard-code. So every test here
+    states the declaration it is testing (the autouse fixture) rather than reading
+    the live registry.
+
+    The reason the branch exists is read off the docs, not inferred from a failure:
+    opencode.ai/docs/zen serves each model on its own endpoint with its own AI SDK
+    package (/v1/responses, /v1/messages, /v1/models/<id>, /v1/chat/completions), so
+    one generic OpenAI forward may fail on it — while OpenCode's built-in `opencode`
+    provider, which knows that table, cannot.
     """
+
+    @pytest.fixture(autouse=True)
+    def declared_client_only(self, monkeypatch):
+        monkeypatch.setattr("providers.PROVIDERS", {
+            "opencode": {"base_url": "https://opencode.ai/zen/v1",
+                         "free_suffix": "-free", "client_only": True}})
 
     @pytest.fixture
     def zen_config(self):
@@ -1080,6 +1118,47 @@ class TestSyncOpencodeZen:
         for chat in ("mimo-v2.5-free", "nemotron-3.5-lightning-free",
                      "deepseek-v4-flash-free", "space-bunny-free", "longcat-2.5"):
             assert is_systemone_model(chat) is False
+
+
+# --------------------------------------------------------------------------- #
+# OpenCode Zen declared gateway-routed: one VM, isolated, and OpenCode uses it
+# --------------------------------------------------------------------------- #
+
+class TestOpencodeGatewayRouted:
+    """What the registry declares today: `"aggregate_vm_excluded": True`.
+
+    Zen then reaches OpenCode the way every other catch does — through the
+    gateway — but confined to its own `opencode` VM instead of diluted into
+    `free` and the cross-provider pools. Two things follow, and both are tested
+    against the live `sync_config.PROVIDERS` so the two shapes cannot silently
+    swap: the pool is isolated, and OpenCode's own file has one block.
+    """
+
+    def test_the_registry_declares_the_isolated_shape(self):
+        from providers import (is_aggregate_excluded, is_client_only,
+                               is_vm_excluded, is_client_excluded)
+        assert is_aggregate_excluded("opencode") is True
+        assert is_client_only("opencode") is False
+        assert is_vm_excluded("opencode") is True        # out of the shared pools
+        assert is_client_excluded("opencode") is False   # but callable by a client
+
+    def test_opencodes_own_file_carries_one_block_naming_the_gateway_pool(self, tmp_path):
+        config = {
+            "providers": {"groq": {"models": [{"id": "llama-3.1-8b"}]},
+                          "opencode": {"models": [{"id": "mimo-v2.5-free"}]}},
+            "virtual_models": [
+                {"source": "free", "targets": [{"model": "groq/llama-3.1-8b"}]},
+                {"source": "opencode", "targets": [{"model": "opencode/mimo-v2.5-free"}]},
+            ],
+        }
+        oc_path = tmp_path / "opencode.jsonc"
+        note = sync_opencode(config, oc_path)
+        providers_block = json.loads(oc_path.read_text())["provider"]
+        # No Zen block: the ids answer through the gateway now.
+        assert list(providers_block) == ["gomodel"]
+        models = providers_block["gomodel"]["models"]
+        assert "opencode" in models and "opencode/mimo-v2.5-free" in models
+        assert "Zen" not in note
 
 
 # --------------------------------------------------------------------------- #
@@ -1738,10 +1817,23 @@ class TestCollectModelIds:
         assert "free" in models
         assert "minimax-m3" in models
 
-    def test_excludes_client_only_provider_and_vm(self):
+    def test_excludes_client_only_provider_and_vm(self, monkeypatch):
+        monkeypatch.setattr("providers.PROVIDERS",
+                            {"opencode": {"client_only": True}})
         models = collect_model_ids(self._config())
         assert not any(m.startswith("opencode/") for m in models)
         assert "opencode" not in models
+
+    def test_an_aggregate_excluded_provider_is_still_offered_to_clients(
+            self, monkeypatch):
+        """Keeping a provider out of `free` is not the same question as whether a
+        client can call it: its own VM is written precisely so a client — OpenCode,
+        for Zen — can be pointed at the gateway."""
+        monkeypatch.setattr("providers.PROVIDERS",
+                            {"opencode": {"aggregate_vm_excluded": True}})
+        models = collect_model_ids(self._config())
+        assert "opencode/mimo-v2.5-free" in models
+        assert "opencode" in models
 
     def test_no_duplicates(self):
         config = {"providers": {"groq": {"models": [{"id": "m1"}, {"id": "m1"}]}}}
@@ -2321,7 +2413,7 @@ class TestSyncProviderNoProbe:
                 "probe_url": "https://opencode.ai/zen/v1", "write_url": True,
                 "key_env": "OPENCODE_API_KEY"}
 
-    def _run(self, monkeypatch, tmp_path, dry_run=False):
+    def _run(self, monkeypatch, tmp_path, dry_run=False, entry=None):
         import providers as sync_mod
         models = [
             {"id": "deepseek-v4-flash-free", "description": ""},
@@ -2335,6 +2427,11 @@ class TestSyncProviderNoProbe:
         monkeypatch.setattr(sync_mod, "probe_model", _no_probe)
         monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
         monkeypatch.setenv("OPENCODE_API_KEY", "k")
+        # The flow decides `client_only` / `aggregate_vm_excluded` from the registry,
+        # so the test states which shape it is testing instead of inheriting whatever
+        # sync_config.py happens to declare today.
+        monkeypatch.setattr(sync_mod, "PROVIDERS", {
+            "opencode": {"free_suffix": "-free"} if entry is None else entry})
 
         config = {
             "providers": {},
@@ -2342,8 +2439,8 @@ class TestSyncProviderNoProbe:
                 {"source": "free", "description": "all free", "strategy": "failover",
                  "targets": [{"model": "opencode/stale-free"},
                              {"model": "groq/m1"}]},
-                # Written by an older llmfisher, before `opencode` was declared
-                # client_only: a VM whose targets no gateway route can serve.
+                # A VM an older llmfisher wrote for this provider. Whether a sync
+                # keeps it or prunes it is exactly what the two flags decide.
                 {"source": "opencode", "description": "All opencode models",
                  "strategy": "round_robin",
                  "targets": [{"model": "opencode/stale-free"}]},
@@ -2366,23 +2463,39 @@ class TestSyncProviderNoProbe:
     def test_creates_no_vm_and_prunes_a_stale_one(self, monkeypatch, tmp_path):
         """"Client-only" means no VM at all, not even a per-provider one.
 
-        Zen serves each model on its own endpoint with its own AI SDK package
-        (opencode.ai/docs/zen), so a generic OpenAI forward fails on it and a pool
-        naming those models is a list whose first call fails. The ids stay in
-        providers.opencode.models, which is where agents.py reads the OpenCode
-        block it writes.
+        The models answer only inside their own client, so a pool naming them is a
+        list whose first call fails. The ids stay in providers.opencode.models,
+        which is where agents.py reads the OpenCode block it writes.
         """
-        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path)
+        entry = {"free_suffix": "-free", "client_only": True}
+        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path,
+                                                        entry=entry)
         vms = {vm["source"] for vm in config["virtual_models"]}
         assert "opencode" not in vms
         assert not any(v.startswith("opencode") for v in vms)
 
-    def test_free_vm_has_no_opencode_targets(self, monkeypatch, tmp_path):
-        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path)
+    def test_an_aggregate_excluded_provider_keeps_its_own_vm(self, monkeypatch, tmp_path):
+        """The other half of the two flags: reachable through the gateway, kept out
+        of the shared pools. Its VM is rebuilt from this run's catch, so the stale
+        target the older run left behind is replaced rather than pruned away."""
+        entry = {"free_suffix": "-free", "aggregate_vm_excluded": True}
+        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path,
+                                                        entry=entry)
         vms = {vm["source"]: vm for vm in config["virtual_models"]}
-        free_models = [t["model"] for t in vms["free"]["targets"]]
-        assert free_models == ["groq/m1"]
-        assert not any(m.startswith("opencode/") for m in free_models)
+        assert [t["model"] for t in vms["opencode"]["targets"]] == [
+            "opencode/deepseek-v4-flash-free", "opencode/mimo-v2.5-free"]
+        assert vms["opencode"]["strategy"] == "round_robin"
+
+    def test_free_vm_has_no_opencode_targets(self, monkeypatch, tmp_path):
+        """Both flags clear `free`: the shared pool never names these models."""
+        for entry in ({"free_suffix": "-free", "client_only": True},
+                      {"free_suffix": "-free", "aggregate_vm_excluded": True}):
+            (tested, working, cached, _), config = self._run(monkeypatch, tmp_path,
+                                                            entry=entry)
+            vms = {vm["source"]: vm for vm in config["virtual_models"]}
+            free_models = [t["model"] for t in vms["free"]["targets"]]
+            assert free_models == ["groq/m1"]
+            assert not any(m.startswith("opencode/") for m in free_models)
 
     def test_dry_run_writes_nothing(self, monkeypatch, tmp_path):
         (tested, working, cached, _), config = self._run(monkeypatch, tmp_path, dry_run=True)

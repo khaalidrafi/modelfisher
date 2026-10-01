@@ -36,7 +36,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import yaml
 
-from providers import (is_vm_excluded, is_image_model, is_client_only,
+from providers import (is_client_excluded, is_image_model, is_client_only,
                        is_systemone_model, IMAGE_SUFFIX)
 from sync_config import AGENTS, DOTFILES_DIR, WRITE_ORIGINAL_DIRS
 from sync import load_config, rule, C
@@ -200,13 +200,17 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
     in `collect_model_ids` — listing a model a chat client cannot call would
     only produce a failing request. Image-generation models and every `-image`
     pool are skipped for the same reason: they live on /v1/images/generations.
+
+    The gate is `is_client_excluded`, not `is_vm_excluded`: a provider the user
+    kept out of the aggregate pools (OpenCode Zen today) is still reachable
+    through its own VM, and a client is exactly whom that VM is for.
     """
     go_providers = config.get("providers", {})
     oc_models = {}
 
     # Real models from providers
     for prov_name, prov in go_providers.items():
-        if not isinstance(prov, dict) or is_vm_excluded(prov_name):
+        if not isinstance(prov, dict) or is_client_excluded(prov_name):
             continue
         for m in prov.get("models", []):
             mid = m.get("id") if isinstance(m, dict) else m
@@ -221,12 +225,12 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
                 "name": full_id,
             }
 
-    # Virtual models (free, cross-provider, benchmark VMs)
+    # Virtual models (free, the per-provider VMs, cross-provider, benchmark)
     for vm in config.get("virtual_models", []):
         if not isinstance(vm, dict):
             continue
         source = vm.get("source", "")
-        if not source or is_vm_excluded(source):
+        if not source or is_client_excluded(source):
             continue
         if str(source).endswith(IMAGE_SUFFIX):
             continue
@@ -401,8 +405,10 @@ def sync_opencode(config: dict, output_path: Path,
 def collect_model_ids(config: dict) -> List[str]:
     """All callable model ids: real provider models + virtual models.
 
-    Client-only providers (no-probe, e.g. opencode) and their VMs are
-    excluded — those models only work inside their own client.
+    A client-only provider and its VMs are excluded — those models answer only
+    inside their own client. An aggregate-excluded one (OpenCode Zen, routed
+    through the gateway into its own `opencode` VM) is NOT: the gateway serves
+    it, which is the whole reason the pool exists.
 
     So are image-generation models and every `-image` pool: a chat client sends
     /v1/chat/completions, and GoModel routes a generator on /v1/images/generations
@@ -415,7 +421,7 @@ def collect_model_ids(config: dict) -> List[str]:
     seen = set()
 
     for prov_name, prov in config.get("providers", {}).items():
-        if not isinstance(prov, dict) or is_vm_excluded(prov_name):
+        if not isinstance(prov, dict) or is_client_excluded(prov_name):
             continue
         for m in prov.get("models", []):
             mid = m.get("id") if isinstance(m, dict) else m
@@ -432,7 +438,7 @@ def collect_model_ids(config: dict) -> List[str]:
         if not isinstance(vm, dict):
             continue
         source = vm.get("source", "")
-        if not source or source in seen or is_vm_excluded(source):
+        if not source or source in seen or is_client_excluded(source):
             continue
         if str(source).endswith(IMAGE_SUFFIX):
             continue

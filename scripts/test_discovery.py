@@ -2387,16 +2387,20 @@ def test_the_official_budget_caps_pages_for_the_whole_pass(monkeypatch):
 
 def test_a_deadline_on_the_vendors_own_page_replaces_a_guessed_one(monkeypatch):
     """`signup_relative` is our earliest-claim guess; a date the vendor prints is
-    fact, so it wins — and it is what makes a dated campaign safe to register."""
-    page = OFFICIAL_PAGE + " This offer runs until September 30, 2026."
+    fact, so it wins — and it is what makes a dated campaign safe to register.
+
+    The stated day must stay in the future: a date that has passed rejects the
+    tier instead (the test below), which is why this one says December.
+    """
+    page = OFFICIAL_PAGE + " This offer runs until December 30, 2026."
     monkeypatch.setattr(d, "_static_page", MagicMock(return_value=page))
     monkeypatch.setattr(d, "system_one", _confirm_jev())
     cand = _lead(expires="2026-10-06", expiry_basis="signup_relative", window_days=7,
                  campaign="Nova Layer signup credit (discovered)")
     d.confirm_official([cand], SimpleNamespace(timeout=5))
-    assert cand["expires"] == "2026-09-30"
+    assert cand["expires"] == "2026-12-30"
     assert cand["expiry_basis"] == "calendar"
-    assert cand["official"]["stated_deadline"] == "2026-09-30"
+    assert cand["official"]["stated_deadline"] == "2026-12-30"
 
 
 def test_a_deadline_that_passed_on_the_vendors_page_rejects_the_tier(monkeypatch):

@@ -93,7 +93,7 @@ All flags from the table below work with any of the above forms.
 
 Key env var convention: `{NAME_UPPER}_API_KEY` (e.g. `CLOUDFLARE_API_KEY`). Override via `"api_key_env"` key.
 
-Optional keys on any entry: `"media": True` (a generator, not a chat model), `"expires": "YYYY-MM-DD"` + `"campaign": "label"` (a temporary free offer), `"free_suffix": "-free"` (the listing states its own free ids — cut by the suffix, probe nothing) and `"client_only": True` (those ids answer only inside their own client). See below.
+Optional keys on any entry: `"media": True` (a generator, not a chat model), `"expires": "YYYY-MM-DD"` + `"campaign": "label"` (a temporary free offer), `"free_suffix": "-free"` (the listing states its own free ids — cut by the suffix, probe nothing), `"client_only": True` (those ids answer only inside their own client) and `"aggregate_vm_excluded": True` (the gateway reaches them, but only through their own VM — never a shared pool). See below.
 
 ## Temporary campaigns and media providers (`providers.py`)
 
@@ -136,69 +136,95 @@ The Emacs half lives outside this repo, in `$DOTFILES/.emacs.d/personal/hy-image
 (see "Recent Session Learnings" below): same passthrough, asynchronous, plus a
 gptel tool.
 
-## Listing-declared free tiers, and client-only providers (`providers.py` → `agents.py`)
+## Listing-declared free tiers, and the two ways to confine a provider (`providers.py` → `agents.py`)
 
-Both are registry data in `sync_config.py`, not names in a code set, because both
-are facts about an *offer* that no listing response can be inferred from:
+These are registry data in `sync_config.py`, not names in a code set, because each
+is a fact about an *offer* that no listing response can be inferred from:
 
 - **`"free_suffix": "-free"`** — the provider states which of its own ids are
   free, so `get_no_probe_filter()` cuts the listing by that suffix and
-  `is_no_probe()` skips the model-by-model probe entirely. Probing one of these
-  from here would only fail (their chat route is not reachable outside their own
-  client, or the grant is per-client). `tokenharbor` uses `":free"`.
+  `is_no_probe()` skips the model-by-model probe entirely. `tokenharbor` uses `":free"`.
 - **`"client_only": True`** — the caught ids answer **only inside their own
-  client**. `is_client_only()` feeds `is_vm_excluded()` beside `is_media()`, and
-  a client-only provider gets: its `providers.<name>` block in `config.yaml`
-  (allowlist mode still checks the `model` field of a chat body), **no VM at all**
-  — not even its own `<name>` one — no place in `free`/cross-provider/benchmark
-  pools, and no entry in another client's model list. The no-probe branch then
-  also *prunes* a stale `opencode`/`opencode-agent` VM left by an older run and
-  clears its targets from `free`, so a config written before this rule heals
-  itself on the next sync (measured: `config.yaml` carried an `opencode` VM of 10
-  targets no route could serve).
+  client**. A client-only provider gets: its `providers.<name>` block in
+  `config.yaml` (allowlist mode still checks the `model` field of a chat body),
+  **no VM at all** — not even its own `<name>` one — no place in
+  `free`/cross-provider/benchmark pools, and no entry in any client's model list.
+  The no-probe branch also *prunes* a stale `<name>`/`<name>-agent` VM left by an
+  older run and clears its targets from `free`, so a config written before the
+  rule heals itself on the next sync. `agents.py` writes them into that client's
+  own config instead (see the OpenCode section below).
+- **`"aggregate_vm_excluded": True`** — the gateway *can* reach these models, but
+  the user kept them out of the shared pools: the provider gets its own `<name>`
+  VM, and nothing more. No `free` target, no cross-provider pool, no benchmark
+  pool, no `-image` generators pooled, and `apply_vm_rankings` never sees it.
+  `put_in_free_vm()` is the one helper that writes `free`, so all three sync flows
+  (hardcoded, no-probe, probed) apply the flag identically.
+
+Three predicates, three questions — do not collapse them:
+
+| Predicate | Question | OpenCode today |
+|---|---|---|
+| `is_vm_excluded()` | may this be named in an aggregate pool? | True → isolated in its own VM |
+| `is_client_excluded()` | may any chat client be offered it? | False → the `opencode` VM **is** written into every client's model list |
+| `is_no_probe()` | should the listing be trusted over a probe? | True (`free_suffix`) |
+
 - **OpenRouter stays in code** (`NO_PROBE_PROVIDERS = {"openrouter"}`): its free
   test is a *price* check (`:free`, or a zero prompt+completion) that `filter_chat`
   already applies to its listing, so it needs no extra filter — only the decision
   not to probe. Its entry is a bare string under `"builtin"`, so there is no dict
   to put a key on anyway.
 
-### OpenCode Zen: the client-only case
+### OpenCode Zen: from client-only to a gateway-routed isolated VM
 
-`"opencode": {"base_url": "https://opencode.ai/zen/v1", "client_only": True,
-"free_suffix": "-free"}`. Zen is OpenCode's built-in provider (docs: model ids are
-written `opencode/<model-id>`, the key comes from `opencode.ai/auth` →
-`OPENCODE_API_KEY`, credentials via `/connect` into
-`~/.local/share/opencode/auth.json`). Two docs facts decide the shape of the
-output, and both were read from `opencode.ai/docs/zen` rather than inferred:
+Declared `"opencode": {"base_url": "https://opencode.ai/zen/v1",
+"free_suffix": "-free", "aggregate_vm_excluded": True}`. Zen is OpenCode's built-in
+provider (docs: model ids are written `opencode/<model-id>`, the key comes from
+`opencode.ai/auth` → `OPENCODE_API_KEY`, credentials via `/connect` into
+`~/.local/share/opencode/auth.json`). The user asked for the models to reach
+OpenCode **through the gateway**, isolated in the `opencode` VM, so `client_only`
+was dropped — and the sync was run live to see what that actually buys:
+
+```
+longcat-2.5-preview-free           403   mimo-v2.6-flash-free              403
+mimo-v2.5-free                     403   muse-spark-1.2/1.3-contributor-free 403
+nemotron-3.5-lightning-free        403   space-bunny-free                  200 pong
+```
+
+Zen's own answer for six of the seven caught ids is **"OpenCode's free tier can
+only be used from within OpenCode"** — so the `client_only` declaration this
+replaced was accurate data, not a guess, and a `round_robin` over the isolated VM
+currently fails 6 calls out of 7. `space-bunny-free` is the one id the gateway
+route serves. Two docs facts still shape the output and both were read from
+`opencode.ai/docs/zen` rather than inferred:
 
 1. **Each Zen model has its own endpoint and its own AI SDK package** —
    `/v1/responses` + `@ai-sdk/openai`, `/v1/messages` + `@ai-sdk/anthropic`,
    `/v1/models/<id>` + `@ai-sdk/google`, `/v1/chat/completions` +
-   `@ai-sdk/openai-compatible`. So a client cannot forward one base URL to all of
-   them, and llmfisher's `gomodel` provider is not a route to any of them.
-   `build_zen_provider()` therefore writes **ids only** (`models: {<id>: {name}}`)
-   and no `npm` / `options.baseURL`: OpenCode already knows how to reach its own
-   provider, and the key never passes through llmfisher.
+   `@ai-sdk/openai-compatible`. That is why `build_zen_provider()` (the
+   `client_only` branch, still supported and still tested) writes **ids only** and
+   no `npm` / `options.baseURL`: OpenCode already knows the table.
 2. **`enabled_providers` is an allowlist** ("when set, only the specified providers
-   will be enabled and all others will be ignored"). So an ids-only block is inert
-   unless `opencode` is in it. `sync_opencode` appends `ZEN_PROVIDER_ID` to an
-   allowlist the user already wrote — and never invents one when there is none,
-   because inventing one would silently disable every provider the user has.
+   will be enabled and all others will be ignored"). So `sync_opencode` appends
+   `ZEN_PROVIDER_ID` only to an allowlist the user already wrote, and never
+   invents one — inventing one would silently disable every provider the user has.
 
-Two exclusions from the Zen block, both because Zen's `/v1/models` answers only
-`{created, id, object, owned_by}` — no modality, no endpoint, so *for this one
+Two exclusions that apply on **both** routes, because Zen's `/v1/models` answers
+only `{created, id, object, owned_by}` — no modality, no endpoint, so *for this one
 listing the name is the only evidence there is* (measured: 84 rows, 11 of them
 `-free`):
 
 - `is_systemone_model()` (`jev*`) — docs list `Jev 1.13 Free` at
-  `https://opencode.ai/zen/v1/systemone`, a decision API. A chat client must not be
-  offered a model with no chat route.
+  `https://opencode.ai/zen/v1/systemone`, a decision API, not a chat route. Now cut
+  in `filter_chat` itself, so a System One id never reaches `config.yaml`, a VM or
+  any client's list (measured live: `opencode/jev-1.13-free` → `404 unsupported
+  model`, because it is no longer declared at all).
 - `is_image_model()` — a generator is pooled only in `-image` pools, same rule as
   everywhere else.
 
-`scripts/test_sync.py::TestSyncOpencodeZen` is the spec for all of the above (block
-shape, allowlist interaction, both exclusions, the stale-block prune);
-`test_creates_no_vm_and_prunes_a_stale_one` covers the no-VM rule.
+`scripts/test_sync.py::TestSyncOpencodeZen` is the spec for the `client_only`
+branch (block shape, allowlist interaction, both exclusions, the stale-block
+prune); `TestOpencodeGatewayRouted` and the `TestSyncProviderNoProbe` flag matrix
+are the spec for the `aggregate_vm_excluded` branch.
 
 ## Image-generation models: detection, `-image` pools, the images endpoint
 
@@ -869,7 +895,7 @@ Goose options: `set_default` (bool), `default_model` (str), `store_secret` (bool
 **Qoder has no provider file of its own**: its custom providers live inside `~/.qoder/settings.json` under `providers.<id>`, beside the user's own settings (`permissions`, `mcpServers`, `model.name`, a hand-added provider). So `sync_qoder` loads the file, owns exactly ONE key (`QODER_PROVIDER_ID`, plus any older key whose `baseUrl` is the gateway) and rewrites nothing else — verified live: the user's tokenharbor provider and every other block survived.
 Its `apiKey` is stored **literally** (Qoder has no `{env:VAR}` indirection — its own provider holds a literal key), which is why its AGENTS entry carries `"dotfiles": False`: a redirected copy would commit a live gateway key into the dotfiles git repo.
 
-**`DOTFILES_DIR`** (sync_config.py, e.g. `"$DOTFILES"`): when set, an agent config is written under it at the **same path it has under `$HOME`** — `~/.config/goose/x.json` → `$DOTFILES/.config/goose/x.json`, `~/.qoder/settings.json` → `$DOTFILES/.qoder/settings.json` — because Guix Home's `home-dotfiles-service` links `dotfiles/<rel>` → `$HOME/<rel>` (run `guix home reconfigure` to propagate). Opt an agent out with `"dotfiles": False` to write only its real path. Unset/unresolvable env var → direct writes. GoModel's `config.yaml` is NOT affected — it always lives in the project's `config/` directory. Client-only providers (`"client_only": True`) are excluded from every client's `gomodel` model list — those models only work inside their own client — and Media/System One providers the same way, so a client is never offered a model with no chat route. The one exception is the client that owns them: `build_zen_provider()` writes OpenCode Zen's caught `-free` ids into OpenCode's **own** `provider.opencode` block (ids only, and `opencode` appended to `enabled_providers` when the user set that allowlist — see "OpenCode Zen" above).
+**`DOTFILES_DIR`** (sync_config.py, e.g. `"$DOTFILES"`): when set, an agent config is written under it at the **same path it has under `$HOME`** — `~/.config/goose/x.json` → `$DOTFILES/.config/goose/x.json`, `~/.qoder/settings.json` → `$DOTFILES/.qoder/settings.json` — because Guix Home's `home-dotfiles-service` links `dotfiles/<rel>` → `$HOME/<rel>` (run `guix home reconfigure` to propagate). Opt an agent out with `"dotfiles": False` to write only its real path. Unset/unresolvable env var → direct writes. GoModel's `config.yaml` is NOT affected — it always lives in the project's `config/` directory. A client's `gomodel` model list is gated by **`is_client_excluded()`** — media and client-only providers (and System One models) stay out, because a chat client offered a model with no chat route gets a failing first call. An `aggregate_vm_excluded` provider is deliberately **not** excluded by it: keeping a provider out of `free` is a different question from whether a client may call it, and its own VM exists so a client can be pointed at it. The `client_only` branch has its own route: `build_zen_provider()` writes Zen's caught `-free` ids into OpenCode's **own** `provider.opencode` block (ids only, and `opencode` appended to `enabled_providers` when the user set that allowlist — see "OpenCode Zen" above).
 
 **An existing config that does not parse is backed up and then REFUSED — never rebuilt.** `load_json` returns `None` for that, and `_backup_if_unparsed()` returns the `Path` of the copy it wrote (`None` when there was nothing to lose: no file, or a file with no bytes — a 0-byte file is still written through). `sync_opencode` and `sync_qoder` raise `RuntimeError` on it, naming the backup and "Fix the JSON and re-run"; `run_agents` reports the agent as `❌ …` and continues with the others, so one broken file never breaks a sync. Measured, which is why the rule exists: one stray newline inside a generated model's `"id"` key — an accidental keystroke in Emacs — made the dotfiles `opencode.jsonc` invalid JSON, and the rebuild wrote a file holding only `$schema` and the gomodel block. `instructions`, `model`, `small_model`, `snapshot`, `watcher`, `compaction` and `enabled_providers` were all gone; recoverable from the `.bak`, and only recoverable there. The same guard on the YAML side is `set_default_model()`, which refuses a file that is not readable YAML or not a mapping (an empty file is `{}` — nothing to protect).
 
@@ -913,6 +939,7 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - **GoModel loads `config.yaml` at start and on `gomodel --reload` — and llmfisher now runs that reload for you.** Every write path ends in `reload_after_write()` (see "Gateway auto-reload"), so a sync no longer leaves its own output unread. What still needs a manual `docker restart <gomodel>`: anything a reload does *not* re-read — `PORT`, `PID_FILE`, `GOMODEL_DEMO_MODE`, and environment changes that are not in `.env`. A `400 no provider found for provider type: jev` from the System One passthrough is the classic *stale-config* answer (it named exactly that before the auto-reload existed): ask the gateway to reload before you doubt the key.
 - **Media providers need their entry in config.yaml even though nothing chats to them** — allowlist mode (`CONFIGURED_PROVIDER_MODELS_MODE=allowlist`) checks the `model` field of a passthrough body against the caller's allowlist. Declare the model, create no VM.
 - **A client-only provider gets no VM at all** — `"client_only": True` means the `providers.<name>` block is written (allowlist mode needs it) and *nothing else is*: no `<name>` VM, no `<name>-agent` VM, no `free` targets, no goose/qoder model list. `sync_provider` prunes a stale `<name>` VM left by an older run rather than refreshing it, so a `config.yaml` written before the rule heals on the next sync. The models reach the user through that client's own config, written by `agents.py`.
+- **`aggregate_vm_excluded` is the *other* confinement, and the two are not interchangeable** — it keeps the `<name>` VM (round_robin) and writes that VM into every client's model list, while `client_only` kills both. Measured live on Zen, because it matters which one to declare: **6 of its 7 caught `-free` ids answer `403 "OpenCode's free tier can only be used from within OpenCode"` through the gateway**, so for Zen only `client_only` gives a working model list, and `aggregate_vm_excluded` gives a pool that fails 6 calls in 7. Ask the endpoint before choosing; the difference is upstream's, not something a listing can say.
 - **Passthrough URL derivation**: everything after `/p/<provider>/` is appended to that provider's `base_url`, so a `base_url` ending in `/apikey` plus suffix `requests` is `.../apikey/requests`. Set `base_url` to the provider's real API root, not the page you read about it.
 - `probe_cache.json` is in `.gitignore` and bind-mounted by `docker-compose.yml`: if it does not exist when the container starts, **Docker creates it as a root-owned directory**, and every later cache read/write fails (`IsADirectoryError`). Fix with `rmdir probe_cache.json && printf '{}' > probe_cache.json`.
 - **A gptel tool must be activated, not just registered.** `gptel-make-tool` (gptel-request.el) stores the struct in `gptel--known-tools` — the menu of things you *could* offer — and `gptel-tools` (what actually goes out with a request) stays `nil`. `hy-image-register-tool` in $DOTFILES therefore pushes the struct onto `gptel-tools` itself. Separately, `gptel-use-tools` is `(choice t force nil)` — **there is no `'confirm` value** — and it defaults to `t`; per-call confirmation comes from the tool's own `:confirm` slot read by `gptel-confirm-tool-calls` (`auto` = tool decides). Verified against gptel 20260906.334; an earlier version of that function registered only, so `generate_image` was silently never offered.
@@ -922,7 +949,7 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 
 ### 1. No-Probe Providers: one rule, two routes
 - **Zero Per-Model Requests**: a provider whose *listing states its own free ids* is cut by suffix and never probed — `openrouter` (a price check in `filter_chat`, so it stays in code as `NO_PROBE_PROVIDERS`), and anything the user declares with `"free_suffix"` in `sync_config.py` (`opencode` → `-free`, `tokenharbor` → `:free`). Both routes mean no per-model request, so no 429s and no spent credits.
-- **Not-probed and not-usable-outside are different facts**: `is_no_probe()` (skip probing) and `is_client_only()` (keep out of every pool, write it into its own client's config instead) are separate registry keys, so a provider can be one, both or neither — OpenRouter and TokenHarbor are no-probe but *are* in the aggregate pools, OpenCode Zen is both. `is_vm_excluded() = is_client_only() or is_media()` is the single question every chat-only pool asks.
+- **Not-probed, not-pooled and not-offered are three different facts**: `is_no_probe()` (trust the listing, skip the probe), `is_vm_excluded()` (keep out of the aggregate pools) and `is_client_excluded()` (no chat client may name it) are separate registry keys, so a provider can be any combination — OpenRouter and TokenHarbor are no-probe but *are* in the aggregate pools; OpenCode Zen is no-probe and aggregate-excluded, yet still callable by a client through its own VM. `is_vm_excluded() = is_media() or is_client_only() or is_aggregate_excluded()`, while `is_client_excluded() = is_media() or is_client_only()`.
 - **Multimodal Heuristics / Metadata**: Multimodal capabilities for listing-only providers are detected from the `input_modalities` field or name/description fallback rules. Zen states neither, so `is_systemone_model()` and `is_image_model()` are name reads there.
 
 ### 2. Guix-Managed & Dual-Write Agent Configs
