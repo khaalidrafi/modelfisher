@@ -18,10 +18,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import re
 
@@ -49,6 +50,11 @@ BENCHMARK_FIELDS: Dict[str, Dict[str, str]] = {
     "aa": {
         "intelligence": "artificial_analysis_intelligence_index",
         "coding": "artificial_analysis_coding_index",
+    },
+    # One arena page is one ranking, and its rows carry the score in `rating`
+    # (the bootstrap Elo of that arena). `webdev` is the page the URL names.
+    "arena": {
+        "webdev": "rating",
     },
 }
 
@@ -119,14 +125,138 @@ def build_target_map(config: dict) -> Dict[str, str]:
 # Benchmark fetching
 # --------------------------------------------------------------------------- #
 
+def source_needs_key(source_cfg: Dict[str, Any]) -> bool:
+    """`kind: "page"` is a public page read with no credential; anything else
+    is an API and needs one. Decides both the fetch and whether the source can
+    ever appear in VM_RANKING_DEFAULT (see _benchmark_key_available)."""
+    return source_cfg.get("kind", "api") != "page"
+
+
+# Next.js App Router ships the page's data as a "flight" payload: a series of
+# self.__next_f.push([1,"<escaped string>"]) calls whose contents, once
+# unescaped, contain the JSON the component rendered with.
+_FLIGHT_CHUNK = re.compile(
+    r'self\.__next_f\.push\(\[\s*\d+\s*,\s*"((?:[^"\\]|\\.)*)"\s*\]\)')
+
+
+def _flight_payload(html: str) -> str:
+    """Every flight chunk in `html`, unescaped and joined into one string.
+
+    A chunk that will not unescape is skipped: one truncated script must not
+    cost the rows the other chunks carry.
+    """
+    out = []
+    for raw in _FLIGHT_CHUNK.findall(html):
+        try:
+            out.append(json.loads(f'"{raw}"'))
+        except ValueError:
+            continue
+    return "".join(out)
+
+
+def parse_arena_page(html: str) -> List[Dict]:
+    """arena.ai leaderboard rows, in the item shape match_and_rank already reads.
+
+    Each row of the page's `"entries":[…]` array becomes
+    {"name": modelDisplayName, "slug": modelKey, "evaluations": {"rating": …}},
+    so a page source needs no matching code of its own. A row with no name or no
+    rating is dropped, and a page with no parsable table yields [] so the source
+    is skipped with one printed line: this reads a third party's HTML, and a
+    redesign must cost a skipped source, never an aborted sync.
+
+    `modelDisplayName` is the matchable name; `modelKey` is arena's own id with
+    the serving route and the arena suffix in it (`claude-opus-5.5-max-vertex-
+    webdev`), so it is carried as the slug and rarely matches anything.
+    """
+    payload = _flight_payload(html)
+    decoder = json.JSONDecoder()
+    items: List[Dict] = []
+    for m in re.finditer(r'"entries":\s*(\[)', payload):
+        try:
+            rows, _ = decoder.raw_decode(payload[m.start(1):])
+        except ValueError:
+            continue
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            name, rating = row.get("modelDisplayName"), row.get("rating")
+            if name and rating is not None:
+                items.append({"name": str(name),
+                              "slug": str(row.get("modelKey") or ""),
+                              "evaluations": {"rating": rating}})
+        if items:
+            break          # the first table that parses is the leaderboard
+    return items
+
+
+# Which function reads a `kind: "page"` source's HTML. Keyed by source name, so
+# sync_config.py stays the minimal registry it is for every other domain.
+PAGE_PARSERS: Dict[str, Callable[[str], List[Dict]]] = {
+    "arena": parse_arena_page,
+}
+
+# Cloudflare answers 403 with a "Just a moment..." interstitial for
+# python-requests' own user agent, and 200 with a browser one — measured from
+# this machine against arena.ai, where `user-agent` was the only header that
+# changed the answer (no browser, no cookies, no JS challenge). A page source is
+# a public ranking, so it is read with the headers a public reader sends.
+BROWSER_USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
+
+
+def _fetch_page_items(source_name: str, source_cfg: Dict[str, Any]) -> List[Dict]:
+    parser = PAGE_PARSERS.get(source_name)
+    if parser is None:
+        known = ", ".join(sorted(PAGE_PARSERS)) or "none yet"
+        print(f"  ⚠️  {source_name}: kind 'page' has no parser in benchmarks.py "
+              f"(known: {known}), skipping.")
+        return []
+
+    url = source_cfg["url"]
+    print(f"  Fetching page...")
+    try:
+        r = requests.get(url, timeout=30, headers={
+            "accept": "text/html,application/xhtml+xml",
+            "user-agent": BROWSER_USER_AGENT,
+        })
+    except requests.RequestException as e:
+        print(f"  ❌ Request failed: {e}")
+        return []
+    if r.status_code != 200:
+        print(f"  ❌ HTTP {r.status_code}: {r.text[:200]}")
+        return []
+
+    items = parser(r.text)
+    if items:
+        print(f"  Total items: {len(items)}")
+        return items
+    # Say it once, and say what it costs: the source is skipped, no VM is written.
+    print(f"  ❌ no rows parsed from {url}: the page layout changed, or that "
+          f"ranking lives at a different URL. Source skipped.")
+    return []
+
+
 def _get_api_key(source_name: str, source_cfg: Dict[str, Any]) -> str:
     """Resolve API key. Default env var: {NAME_UPPER}_API_KEY."""
     key_env = source_cfg.get("api_key_env") or f"{source_name.upper()}_API_KEY"
     return os.getenv(key_env, "")
 
 
+def list_sources_line(name: str, source_cfg: Dict[str, Any]) -> str:
+    """One --list-sources row. A page source prints no key env, because naming
+    one would send the reader off to set a variable the fetch never asks for."""
+    key_env = ("none (page)" if not source_needs_key(source_cfg)
+               else source_cfg.get("api_key_env") or f"{name.upper()}_API_KEY")
+    return f"{name:<10} {key_env:<20} {', '.join(source_cfg.get('rankings', []))}"
+
+
 def fetch_benchmark_data(source_name: str, source_cfg: Dict[str, Any]) -> List[Dict]:
     url = source_cfg["url"]
+    if not source_needs_key(source_cfg):
+        return _fetch_page_items(source_name, source_cfg)
+
     api_key = _get_api_key(source_name, source_cfg)
     paginated = source_cfg.get("paginated", False)
 
@@ -384,12 +514,20 @@ def normalize_specs(spec: Any) -> List[str]:
 
 
 def _benchmark_key_available(spec: str) -> bool:
-    """True when the benchmark behind a "<benchmark>-<ranking>" spec has a key."""
+    """True when the benchmark behind a "<benchmark>-<ranking>" spec can run.
+
+    An API source can run when its key is set; a `kind: "page"` source always
+    can, because there is no key to set — without that, VM_RANKING_DEFAULT could
+    never name `arena-webdev` and the chain would silently skip it.
+    """
     parsed = parse_ranking_spec(spec)
     if parsed is None:
         return False
     benchmark_name = parsed[0]
-    api_key_env = (BENCHMARKS.get(benchmark_name, {}).get("api_key_env")
+    source_cfg = BENCHMARKS.get(benchmark_name, {})
+    if not source_needs_key(source_cfg):
+        return True
+    api_key_env = (source_cfg.get("api_key_env")
                    or f"{benchmark_name.upper()}_API_KEY")
     return bool(os.getenv(api_key_env))
 
@@ -701,9 +839,7 @@ def main() -> None:
         print(f"{'Source':<10} {'Key Env':<20} {'Rankings'}")
         print(f"{'-'*10} {'-'*20} {'-'*40}")
         for name, cfg in BENCHMARKS.items():
-            key_env = cfg.get("api_key_env") or f"{name.upper()}_API_KEY"
-            rankings = ", ".join(cfg.get("rankings", []))
-            print(f"{name:<10} {key_env:<20} {rankings}")
+            print(list_sources_line(name, cfg))
         return
 
     config = load_config(args.config)

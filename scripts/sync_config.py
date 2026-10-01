@@ -178,6 +178,10 @@ PROVIDERS = {
 # "failover" lists which rankings should create failover virtual models.
 # Rankings in "rankings" but NOT in "failover" get round_robin strategy.
 # Defaults to all rankings if "failover" is omitted.
+#
+# "kind": "page" means the source has no API: the ranking is a public web page
+# whose table benchmarks.py reads out of the page itself, with NO key and no
+# `api_key_env` to set. One page = one ranking, named by the page's own URL.
 # --------------------------------------------------------------------------- #
 
 BENCHMARKS = {
@@ -188,12 +192,32 @@ BENCHMARKS = {
         "rankings": ["intelligence", "coding"],
     },
 
-    # --- Add more benchmark sources below ---
+    # arena.ai's Code Arena WebDev leaderboard: models judged by humans voting on
+    # the websites they built. Read from the rendered page (arena has no public
+    # API — every /api/… path answers 403 {"error":"Route not allowed"}), so this
+    # costs one anonymous GET. Ranked by `rating`, arena's bootstrap Elo over
+    # ~830k votes; the ranking's own name is the page, `webdev`.
+    # Measured overlap with this config's free-tier pool: 5 of 137 rows — arena
+    # mostly ranks paid flagships — so `arena-webdev` is a short ranked head plus
+    # the VM_FALLBACK_APPEND tail. Not in VM_RANKING_DEFAULT: a 5-model ranking
+    # must not displace aa-coding as the order of every list VM. Put
+    # "arena-webdev" in VM_BENCHMARK_RANKING for a VM that wants it.
+    "arena": {
+        "url": "https://arena.ai/leaderboard/code/webdev",
+        "kind": "page",
+        "rankings": ["webdev"],
+    },
 
-    # "arena": {
-    #     "url": "https://arena.ai/api/leaderboard",
-    #     "rankings": ["webdev", "agent", "overall"],
-    #     "failover": ["webdev", "agent"],
+    # --- Add more benchmark sources below ---
+    #
+    # A source with several rankings in one JSON reply, and only some of them
+    # worth a failover chain:
+    #
+    # "somewhere": {
+    #     "url": "https://somewhere.example/api/leaderboard",
+    #     "paginated": True,
+    #     "rankings": ["agent", "overall"],
+    #     "failover": ["agent"],
     # },
 }
 

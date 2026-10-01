@@ -908,13 +908,49 @@ uv run python scripts/agents.py --list-agents      # show implemented/configured
 uv run python scripts/agents.py --dry-run          # preview only
 ```
 
+The benchmark file has the same standalone CLI, and one flag the sync does not
+expose (a source at a time, e.g. only the free page read):
+
+```bash
+uv run python scripts/benchmarks.py --sources arena   # one source; writes config.yaml + reloads
+uv run python scripts/benchmarks.py --list-sources    # name | key env | rankings
+```
+
 sync.py runs agent sync after the config save (skip with `--no-agents`). Per-agent failures are reported and skipped — one broken agent config never crashes the sync.
 
 ## BENCHMARKS (`sync_config.py` → `benchmarks.py`)
 
 `BENCHMARKS` dict. Key = benchmark name. Config holds `url`, `paginated`, `rankings` (list of ranking names), and `failover` (list of rankings that should create failover VMs — defaults to all rankings if omitted). Field mappings (ranking name → API field) live in `BENCHMARK_FIELDS` in `benchmarks.py`, NOT in config.
 
-Currently: `"aa"` (Artificial Analysis) with rankings `["intelligence", "coding"]` mapping to `artificial_analysis_intelligence_index` and `artificial_analysis_coding_index`. Default failover: `["coding"]`.
+Sources today:
+
+- `"aa"` (Artificial Analysis) — `rankings: ["intelligence", "coding"]` → `artificial_analysis_intelligence_index`, `artificial_analysis_coding_index`. No `failover` key, so **both** VMs are `failover` (measured in `config.yaml`: `aa-intelligence` failover/66, `aa-coding` failover/65) and both are paginated JSON behind `AA_API_KEY`.
+- `"arena"` (arena.ai Code Arena **WebDev** leaderboard) — `"kind": "page"`, `rankings: ["webdev"]`, field `rating` (arena's bootstrap Elo over ~830k votes).
+
+### A `kind: "page"` source: no key, and the rows come out of the HTML
+
+arena.ai has **no public leaderboard API** — measured: `https://arena.ai/api/leaderboard` and every other `/api/…` path answer `403 {"error":"Route not allowed"}` — but the ranking is public, so the source is the page itself and the credential requirement is skipped (`source_needs_key()` is the one place that decides it, used by both `fetch_benchmark_data` and `_benchmark_key_available`). `parse_arena_page()` reads the Next.js **flight payload** (`self.__next_f.push([1,"…"])` chunks, unescaped and joined by `_flight_payload()`) and takes the first `"entries":[…]` array that parses, mapping each row to the item shape `match_and_rank()` already reads: `modelDisplayName` → `name`, `modelKey` → `slug`, `rating` → `evaluations.rating`. **So a page source costs one anonymous GET and needs no matching code of its own.** `modelKey` is arena's own id with the serving route and the arena appended (`claude-opus-5.5-max-vertex-webdev`), which is why `modelDisplayName` is the matchable half.
+
+Failure shape is deliberate: a page whose payload no longer yields rows prints `no rows parsed from <url>` and returns `[]`, so the source is **skipped** — a third-party redesign can never abort a sync. A `kind: "page"` source with no entry in `PAGE_PARSERS` is refused by name, printing the parsers that do exist.
+
+Measured overlap: **5 of 137** arena rows hit this config's free-tier pool (`qwen3.8-27b`, `gemini/gemini-3.5-flash-lite`, `gemini/gemini-3.1-flash-lite-preview`, and OpenRouter's `inkling` / `inkling-small`), because the leaderboard is dominated by paid flagships. That is the honest size of `arena-webdev`: a short ranked head plus the `VM_FALLBACK_APPEND` tail — and the reason arena is **not** in `VM_RANKING_DEFAULT`, where a 5-model ranking would displace `aa-coding` as the order of every list VM. Name it per-VM in `VM_BENCHMARK_RANKING` instead.
+
+**One page = one ranking.** `arena`'s ranking is in its URL (`/leaderboard/code/webdev`), so `agent` / `overall` need their own source entry, each with its own `BENCHMARK_FIELDS` row — the placeholder that once sat in `sync_config.py` promising three rankings from one JSON reply described an API that does not exist.
+
+`--list-sources` prints `none (page)` in the Key Env column for such a source (`list_sources_line()`), never a variable name nobody has to set.
+
+Measured live (canonical `docker compose build` → `run --entrypoint python llmfisher scripts/benchmarks.py --sources arena`):
+
+```
+  Benchmark: ARENA
+  Fetching page...
+  Total items: 137
+  Matched 5 models against config
+  ✅ arena-webdev: 5 targets (+ 58 from 'free')   ✅ arena-webdev-multimodal: 2
+  arena-webdev-image: 17 (round_robin)            /v1/models: 135, all three present
+```
+
+**A single-source run is noisy by design**: the other sources' rankings are in `VM_RANKING_DEFAULT`, so every list VM prints `ranking 'aa-coding' was not computed this run, skipping` and is left exactly as it was — no reorder and no strategy flip without the data to order by (`apply_vm_rankings` only touches a VM when at least one spec was actually available).
 
 ### VM ranking (`VM_BENCHMARK_RANKING` in `sync_config.py`)
 
@@ -932,6 +968,7 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - **A generator never enters a chat path**: `split_models` → `filter_chat` drops it, so it is not probed, not in `free`/per-provider/cross/benchmark/multimodal pools, and not in any client's model list — while STILL declared in `providers.<name>.models` with `metadata.modes: [image_generation]`, because allowlist mode checks the `model` field of an image body too. `image_pool_violations()` re-checks the whole finished config on every `save_config` and prints what broke rather than trusting the builders. GoModel does not enforce this for us: its docs state that modes/categories "drive dashboard grouping only — routing never blocks on them", so `/v1/chat/completions` will happily forward an image model.
 - **A resumed sync re-reads no listing**, so capability changes that depend on a provider's `/models` payload (image detection is the case that found this) show up as zero until `--start-over`. Not a bug in the detection — a property of resume state; `--fresh` additionally discards the probe cache.
 - **`<benchmark>-<ranking>-image` looks like a benchmark name to a prefix test.** `parse_ranking_spec("aa-intelligence-image")` returns `("aa", "intelligence-image")`, so `_is_benchmark_vm()` was True for an image sibling — and `append_fallback_vms()` (which widens `aa-coding`/`aa-intelligence` with the `free` VM's models, per `VM_FALLBACK_APPEND`) therefore poured **chat** models into an `-image` pool. Found by reading the live config, not by a failing test: on the run that first *created* the pools the benchmark step ran while they did not yet exist, so the very first sync looked clean. Now `_is_benchmark_vm()` refuses any `-image` name, `_resolve_vm_specs()` refuses it too (an `-image` pool is never re-ranked, so its strategy stays `round_robin`), `build_target_map()` offers a benchmark neither a declared generator nor a cross-provider `-image` pool (its second branch selects on the `[cross-provider]` marker, which the image siblings carry), and `save_config` checks the invariant **from both sides in one walk**: `image_pool_violations()` returns a pair — generators held by a pool whose name lacks the suffix, and non-generators held by an `-image` pool.
+- **A benchmark source's key requirement is registry data too** — `"kind": "page"` reads a public web page with no credential, and `source_needs_key()` is the ONE place that decides it (used by `fetch_benchmark_data` and by `_benchmark_key_available`, so a page source can appear in `VM_RANKING_DEFAULT` with no key to set). Everything else in `BENCHMARKS` is an API and still refuses to run without `{NAME_UPPER}_API_KEY`. See "BENCHMARKS".
 - Legacy scripts (`cloudflare_sync.py`, `google_sync.py`, `groq_sync.py`, `zai_sync.py`, `common.py`, `openai_generic_sync.py`, `aa_sync.py`, `opencode_sync.py`) are superseded and should be deleted/ignored.
 - `--probe-multimodal` and `--probe-multimodal-all` flags control multimodal VM construction (see "Multimodal detection" section above).
 - **Client model names**: `collect_model_ids` builds `<provider>/<id>` but does NOT double-prefix an id that already starts with its provider (`openrouter/free` stays `openrouter/free`). Measured against the live gateway: it answers both `openrouter/free` and `openrouter/openrouter/free` (a built-in router alias plus the plain join), so the dedupe is what keeps that name valid. Two entries in the current list are dead for a different reason — `groq/compound`, `groq/compound-mini` come from Groq's own listing and 404 upstream in **both** spellings, so they are stale provider data, not a naming bug. Re-syncing `groq` is the fix.
