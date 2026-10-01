@@ -62,11 +62,12 @@ All flags from the table below work with any of the above forms.
 
 ### Docker considerations
 
-- **`docker compose run --rm llmfisher <sync-flags>` is the canonical way to test this
-  project** — the provider keys live in `.env`, which compose injects via `env_file`. An
-  agent shell that has not sourced `.env` does *not* get to conclude "a real sync cannot be
-  run here"; it gets to run it through compose. Args go to the entrypoint, which already
-  prefixes `llmfisher sync`, so pass `--providers groq`, not `sync --providers groq`.
+- **`docker compose run --rm llmfisher <sync-flags>` is the canonical syncing command** —
+  use this for ALL sync runs (not just testing). The provider keys live in `.env`, which
+  compose injects via `env_file`. An agent shell that has not sourced `.env` does *not* get
+  to conclude "a real sync cannot be run here"; it gets to run it through compose. Args go
+  to the entrypoint, which already prefixes `llmfisher sync`, so pass `--providers groq`,
+  not `sync --providers groq`.
 - **The image bakes `scripts/` (`COPY scripts/ ./scripts/`) — it is NOT bind-mounted.** So a
   code change is invisible inside compose until `docker compose build llmfisher`. On this
   machine that rebuild is fast: `pyproject.toml`/`uv.lock` are copied first, so an
