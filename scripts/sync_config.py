@@ -28,9 +28,14 @@ Optional keys on any entry:
   "free_suffix"  the offer names its own free ids by a suffix ("-free", ":free"):
                  cut the listing by it and probe nothing, since a probe from here
                  only fails on a tier the listing already states
-  "client_only"  True when those models answer only inside their own client
-                 (OpenCode Zen): no VM, no aggregate pool, no other client's list
+  "client_only"  True when those models answer only inside their own client:
+                 no VM, no aggregate pool, no other client's list
                  — agents.py writes them into that client's own config instead
+  "aggregate_vm_excluded"  True keeps a provider out of the shared pools (`free`,
+                 cross-provider, benchmark, multimodal) while still routing it
+                 through the gateway: it gets its own `<name>` VM, and clients
+                 are given that VM. Use it when the offer is a quota of its own
+                 that a round robin over every free model would spend wrongly.
   "expires"      YYYY-MM-DD, last day of a temporary campaign — afterwards the
                  entry is dropped from config.yaml automatically
   "campaign"     label printed next to the expiry during sync
@@ -75,18 +80,15 @@ PROVIDERS = {
         "base_url": "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
     },
 
-    # OpenCode Zen. Its `-free` ids are free *inside OpenCode* and nowhere else:
-    # Zen is not one OpenAI-compatible API — per opencode.ai/docs/zen each model
-    # is served on its own endpoint with its own AI SDK package (/v1/responses +
-    # @ai-sdk/openai, /v1/messages + @ai-sdk/anthropic, /v1/chat/completions +
-    # @ai-sdk/openai-compatible, /v1/systemone for Jev), so a generic forward of a
-    # chat body fails. Hence client_only: the ids are caught from the listing and
-    # written into OpenCode's own config by agents.py, never into a gateway VM.
+    # OpenCode Zen. Its `-free` ids are free *inside OpenCode* and reachable
+    # via GoModel's gateway as an isolated per-provider VM (excluded from
+    # aggregate pools via aggregate_vm_excluded: True).
     # Key: opencode.ai/auth -> Create API key -> OPENCODE_API_KEY.
     "opencode": {
         "base_url": "https://opencode.ai/zen/v1",
-        "client_only": True,
         "free_suffix": "-free",
+        "api_key_env": "OPENCODE_API_KEY",
+        "aggregate_vm_excluded": True,
     },
 
     # --- Add more below ---
