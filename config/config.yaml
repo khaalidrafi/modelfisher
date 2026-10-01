@@ -1,9 +1,8 @@
 # GoModel config.yaml
-# Last auto-updated (sync.py): 2026-10-01T04:42:28.031490
-# Providers synced: opencode
-# Cross-provider virtual models: 5
+# Last benchmark sync: 2026-10-01T05:40:36.268475
+# Benchmark VMs: arena-webdev, arena-webdev-multimodal, arena-webdev (+)
 # Image-generation pools: 30 model(s)
-# Auto-managed by sync.py
+# Auto-managed by benchmarks.py
 providers:
   cloudflare:
     type: openai
@@ -916,6 +915,100 @@ virtual_models:
   targets:
   - model: gemini/gemini-3.1-flash-lite-image
   - model: navyai/gemini-3.1-flash-lite-image
+- source: arena-webdev
+  description: Ranked by ARENA webdev (5 models) + 58 from 'free'
+  strategy: failover
+  targets:
+  - model: qwen3.8-27b
+  - model: gemini/gemini-3.5-flash-lite
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: gemini/gemini-3.1-flash-lite-preview
+  - model: cloudflare/@cf/qwen/qwen3.8-27b
+  - model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+  - model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
+  - model: openrouter/cohere/north-mini-code:free
+  - model: cloudflare/@cf/openai/gpt-oss-120b
+  - model: openrouter/nvidia/nemotron-3.5-lightning:free
+  - model: cloudflare/@cf/openai/gpt-oss-20b
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+  - model: groq/qwen/qwen3.8-27b
+  - model: gemini/gemini-3-flash-preview
+  - model: cloudflare/@cf/zai-org/glm-4.7-flash
+  - model: gemini/gemini-2.5-flash
+  - model: groq/openai/gpt-oss-120b
+  - model: groq/openai/gpt-oss-20b
+  - model: cloudflare/@cf/qwen/qwq-32b
+  - model: cloudflare/@cf/deepseek-ai/deepseek-r1-distill-qwen-32b
+  - model: cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct
+  - model: cloudflare/@cf/aisingapore/gemma-sea-lion-v4-27b-it
+  - model: cloudflare/@cf/google/gemma-2b-it-lora
+  - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
+  - model: cloudflare/@cf/google/gemma-7b-it-lora
+  - model: cloudflare/@cf/ibm-granite/granite-4.0-h-micro
+  - model: cloudflare/@cf/meta-llama/llama-2-7b-chat-hf-lora
+  - model: cloudflare/@cf/meta/llama-3.1-8b-instruct-fp8
+  - model: cloudflare/@cf/meta/llama-3.2-1b-instruct
+  - model: cloudflare/@cf/meta/llama-3.2-3b-instruct
+  - model: cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast
+  - model: cloudflare/@cf/meta/llama-4-scout-17b-16e-instruct
+  - model: cloudflare/@cf/meta/llama-guard-3-8b
+  - model: cloudflare/@cf/mistral/mistral-7b-instruct-v0.2-lora
+  - model: cloudflare/@cf/mistralai/mistral-small-3.1-24b-instruct
+  - model: cloudflare/@cf/moondream/moondream3.1-9B-A2B
+  - model: cloudflare/@cf/nvidia/nemotron-3-120b-a12b
+  - model: cloudflare/@cf/qwen/qwen3-30b-a3b-fp8
+  - model: gemini/antigravity-preview-05-2026
+  - model: gemini/antigravity-preview-09-2026
+  - model: gemini/antigravity-preview-latest
+  - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-lite-latest
+  - model: gemini/gemini-robotics-er-2-preview
+  - model: gemini/gemma-4-26b-a4b-it
+  - model: groq/allam-2-7b
+  - model: groq/meta-llama/llama-prompt-guard-2-22m
+  - model: groq/meta-llama/llama-prompt-guard-2-86m
+  - model: groq/openai/gpt-oss-safeguard-20b
+  - model: openrouter/dots-studio/dots-3-note-preview:free
+  - model: openrouter/google/gemma-4-26b-a4b-it:free
+  - model: openrouter/google/gemma-4-31b-it:free
+  - model: openrouter/inclusionai/ling-3.0-flash-sante:free
+  - model: openrouter/liquid/lfm-2.5-2.6b:free
+  - model: openrouter/nvidia/nemotron-3.5-content-safety:free
+  - model: openrouter/poolside/laguna-s-2.1:free
+  - model: openrouter/poolside/laguna-xs-2.1:free
+  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: openrouter/stealth/space-bunny-alpha
+  - model: zai/glm-4.7-flash
+  - model: zai/glm-4.5-flash
+  - model: zai/glm-4.6v-flash
+- source: arena-webdev-multimodal
+  description: "Ranked by arena-webdev \u2014 multimodal models only (2 models)"
+  strategy: failover
+  targets:
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/thinkingmachines/inkling-small:free
+- source: arena-webdev-image
+  description: "arena-webdev \u2014 image-generation models"
+  strategy: round_robin
+  targets:
+  - model: gemini/gemini-2.5-flash-image
+  - model: gemini/gemini-3-pro-image
+  - model: gemini/gemini-3-pro-image-preview
+  - model: gemini/gemini-3.1-flash-image
+  - model: gemini/gemini-3.1-flash-image-preview
+  - model: gemini/gemini-3.1-flash-lite-image
+  - model: gemini/nano-banana-pro-preview
+  - model: cloudflare/@cf/black-forest-labs/flux-1-schnell
+  - model: cloudflare/@cf/black-forest-labs/flux-2-dev
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-4b
+  - model: cloudflare/@cf/black-forest-labs/flux-2-klein-9b
+  - model: cloudflare/@cf/bytedance/stable-diffusion-xl-lightning
+  - model: cloudflare/@cf/leonardo/lucid-origin
+  - model: cloudflare/@cf/leonardo/phoenix-1.0
+  - model: cloudflare/@cf/lykon/dreamshaper-8-lcm
+  - model: cloudflare/@cf/runwayml/stable-diffusion-v1-5-inpainting
+  - model: cloudflare/@cf/stabilityai/stable-diffusion-xl-base-1.0
 guardrails:
   enabled: true
   rules:
