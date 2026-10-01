@@ -29,7 +29,11 @@ LLMFisher is a "fisherman" that catches all **working models** in a user's API s
 
 ### Running scripts with UV
 
-**Preferred:** console scripts (installed into `.venv/bin` by `uv sync`/`uv run`):
+**Canonical (Docker):** `docker compose run --rm llmfisher <sync-flags>` — provider keys live in `.env`, which compose injects via `env_file`. The entrypoint prefixes `llmfisher sync`, so pass `--providers groq`, not `sync --providers groq`.
+
+**Model loading is automatic:** every write path ends in `reload_after_write()` → `gomodel --reload` inside the container, so the gateway picks up new providers/VMs immediately. `--no-reload` skips it and prints the command to run manually. What still needs a manual `docker restart <gomodel>`: anything a reload does *not* re-read — `PORT`, `PID_FILE`, `GOMODEL_DEMO_MODE`, and environment changes not in `.env`.
+
+**Local (UV) — same code paths, no gateway reload:**
 
 ```bash
 uv run llmfisher sync              # full sync (providers + VMs + benchmarks + agents)
@@ -62,12 +66,6 @@ All flags from the table below work with any of the above forms.
 
 ### Docker considerations
 
-- **`docker compose run --rm llmfisher <sync-flags>` is the canonical syncing command** —
-  use this for ALL sync runs (not just testing). The provider keys live in `.env`, which
-  compose injects via `env_file`. An agent shell that has not sourced `.env` does *not* get
-  to conclude "a real sync cannot be run here"; it gets to run it through compose. Args go
-  to the entrypoint, which already prefixes `llmfisher sync`, so pass `--providers groq`,
-  not `sync --providers groq`.
 - **The image bakes `scripts/` (`COPY scripts/ ./scripts/`) — it is NOT bind-mounted.** So a
   code change is invisible inside compose until `docker compose build llmfisher`. On this
   machine that rebuild is fast: `pyproject.toml`/`uv.lock` are copied first, so an
