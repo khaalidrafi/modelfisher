@@ -1,5 +1,5 @@
 # GoModel config.yaml
-# Last auto-updated (sync.py): 2026-10-03T20:03:28.862444
+# Last auto-updated (sync.py): 2026-10-03T20:26:22.934822
 # Providers synced: navyai, tokenharbor
 # Cross-provider virtual models: 6
 # Image-generation pools: 30 model(s)
@@ -564,35 +564,35 @@ virtual_models:
   - model: zai/glm-4.6v-flash
 - source: gemma-4-26b-a4b-it
   description: '[cross-provider] gemma-4-26b-a4b-it across cloudflare, gemini, openrouter'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
   - model: gemini/gemma-4-26b-a4b-it
   - model: openrouter/google/gemma-4-26b-a4b-it:free
 - source: gpt-oss-120b
   description: '[cross-provider] gpt-oss-120b across cloudflare, groq, ollama-cloud'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/openai/gpt-oss-120b
   - model: groq/openai/gpt-oss-120b
   - model: ollama-cloud/gpt-oss:120b
 - source: gpt-oss-20b
   description: '[cross-provider] gpt-oss-20b across cloudflare, groq, ollama-cloud'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/openai/gpt-oss-20b
   - model: groq/openai/gpt-oss-20b
   - model: ollama-cloud/gpt-oss:20b
 - source: qwen3.8-27b
   description: '[cross-provider] qwen3.8-27b across cloudflare, groq, openrouter'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: groq/qwen/qwen3.8-27b
   - model: openrouter/qwen/qwen3.8-27b:free
 - source: glm-4.7-flash
   description: '[cross-provider] glm-4.7-flash across cloudflare, zai'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
   - model: zai/glm-4.7-flash
@@ -828,7 +828,7 @@ virtual_models:
   - model: zai/glm-4.6v-flash
 - source: gemma-4-31b-it
   description: '[cross-provider] gemma-4-31b-it across gemini, openrouter'
-  strategy: round_robin
+  strategy: failover
   targets:
   - model: gemini/gemma-4-31b-it
   - model: openrouter/google/gemma-4-31b-it:free
