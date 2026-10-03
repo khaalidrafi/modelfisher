@@ -323,14 +323,15 @@ def get_auth_style(gomodel_type: str) -> str:
     return BUILTIN_AUTH.get(gomodel_type, "bearer")
 
 
-def _campaign_fields(cfg: Any) -> Dict[str, Any]:
-    """Campaign/media keys every resolved provider dict carries, so downstream
-    code never has to re-read sync_config.py to know what an entry is."""
+def _registry_fields(cfg: Any) -> Dict[str, Any]:
+    """Registry flags every resolved provider dict carries, so downstream code
+    never has to re-read sync_config.py to know what an entry is."""
     cfg = cfg if isinstance(cfg, dict) else {}
     return {
         "is_media": bool(cfg.get("media")),
         "expires": cfg.get("expires"),
         "campaign": cfg.get("campaign"),
+        "keyless": bool(cfg.get("keyless")),
     }
 
 
@@ -347,7 +348,7 @@ def resolve_provider(name: str, cfg: Dict[str, Any],
             "write_url": False,
             "key_env": _key_env(name, cfg.get("api_key_env") if isinstance(cfg, dict) else None),
             "is_builtin": True,
-            **_campaign_fields(cfg),
+            **_registry_fields(cfg),
         }
 
     if isinstance(cfg, dict) and "type" in cfg:
@@ -358,7 +359,7 @@ def resolve_provider(name: str, cfg: Dict[str, Any],
             "write_url": True,
             "key_env": _key_env(name, cfg.get("api_key_env")),
             "is_builtin": True,
-            **_campaign_fields(cfg),
+            **_registry_fields(cfg),
         }
 
     return {
@@ -368,7 +369,7 @@ def resolve_provider(name: str, cfg: Dict[str, Any],
         "write_url": True,
         "key_env": _key_env(name, cfg.get("api_key_env") if isinstance(cfg, dict) else None),
         "is_builtin": False,
-        **_campaign_fields(cfg),
+        **_registry_fields(cfg),
     }
 
 
@@ -376,6 +377,17 @@ def _key_env(name: str, override: Optional[str]) -> str:
     if override:
         return override
     return f"{name.upper().replace('-', '_')}_API_KEY"
+
+
+def _api_key_field(prov: Dict[str, Any]) -> Dict[str, Any]:
+    """The `api_key` line of a config.yaml provider block — omitted entirely for a
+    keyless provider. Writing `${KILO_API_KEY}` for a variable nobody sets would
+    hand the gateway an empty credential to forward, which is the same 401 that an
+    empty `Bearer ` header causes; the gateway's documented keyless providers
+    (ollama, vLLM, SGLang, kilo) are configured with no key at all."""
+    if prov.get("keyless"):
+        return {}
+    return {"api_key": f"${{{prov['key_env']}}}"}
 
 
 # --------------------------------------------------------------------------- #
@@ -403,7 +415,13 @@ class ProbeResult:
 # --------------------------------------------------------------------------- #
 
 def _headers(gomodel_type: str, api_key: str) -> dict:
+    """Auth for one request. An empty key sends NO auth header at all: `Bearer ` is
+    a token, and a host that validates it answers 401 — which is how a keyless
+    free endpoint gets mis-filed as paid. Measured 2026-10-04 on kilo, vlm.run,
+    uncloseai and llm7.io, all of which serve their free lane anonymously."""
     style = get_auth_style(gomodel_type)
+    if not api_key:
+        return {"Content-Type": "application/json"}
     if style == "x-goog-api-key":
         return {"x-goog-api-key": api_key, "Content-Type": "application/json"}
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
@@ -1182,6 +1200,14 @@ def _probe_cloudflare(base_url: str, api_key: str, model_id: str,
 
 CROSS_MARKER = "[cross-provider]"
 
+# VM names owned by a builder other than the cross-provider one. A family pool is
+# named after a *normalized model id*, so it can land on one of these: measured
+# 2026-10-04, kilo serves `kilo-auto/free` and OpenRouter serves `openrouter/free`,
+# both of which normalize to `free` — two providers, so the family existed, and
+# build_cross_provider_vms took over the aggregate `free` VM, replacing its whole
+# free-chat pool with three router targets. A reserved name is never a family pool.
+AGGREGATE_VM_SOURCES = {"free", "multimodal", "openrouter-stealth"}
+
 PERMANENT_4XX = {
     400, 401, 402, 403, 404, 405, 406, 407,
     410, 411, 412, 413, 414, 415, 416, 417,
@@ -1303,6 +1329,12 @@ def put_in_free_vm(provider_name: str, vm: dict, models: List[Dict]) -> None:
     targets = ([] if is_vm_excluded(provider_name)
                else [{"model": f"{provider_name}/{m['id']}"} for m in models])
     update_provider_targets_in_vm(vm, f"{provider_name}/", targets)
+    # A `free` VM whose description names a family pool is residue of the older
+    # builder taking the aggregate over (see AGGREGATE_VM_SOURCES). Its owner
+    # states what it is, so the description comes back with the first provider
+    # that syncs — and the aggregate's own targets are never rewritten here.
+    if str(vm.get("description", "")).startswith(CROSS_MARKER):
+        vm["description"] = "All free chat models from all providers"
 
 
 
@@ -1446,7 +1478,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         config_models = list(working_models)
         entry: Dict[str, Any] = {
             "type": gomodel_type,
-            "api_key": f"${{{prov['key_env']}}}",
+            **_api_key_field(prov),
             "models": [model_config_entry(m) for m in config_models],
         }
         if write_url and raw_probe_url:
@@ -1506,7 +1538,10 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         api_key = os.getenv(key_env, "")
         if args.api_key:
             api_key = args.api_key
-        if not api_key:
+        elif not api_key and not prov.get("keyless"):
+            # A keyless host is not waiting on a credential — printing "not set"
+            # here used to delete the provider, because the no-working-models path
+            # purges an entry that wrote nothing.
             print(f"  ⚠️  {key_env} not set, skipping.")
             return 0, 0, 0, []
 
@@ -1525,8 +1560,15 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         # keeps exactly the ids whose name ends with it.
         no_probe_filter = get_no_probe_filter(name)
         chat_models, image_models = split_models(name, all_models)
-        working_models = ([m for m in chat_models if no_probe_filter(m["id"])]
-                          if no_probe_filter else chat_models)
+        if no_probe_filter:
+            # The suffix is the listing's own word about the *price*, so it cuts
+            # the generators exactly as it cuts the chat half. Measured 2026-10-04
+            # on kilo: 11 paid generators in a 401-id listing were all declared
+            # for /v1/images/generations when only the chat half was filtered —
+            # and a paid generator on that route bills the user for the picture.
+            chat_models = [m for m in chat_models if no_probe_filter(m["id"])]
+            image_models = [m for m in image_models if no_probe_filter(m["id"])]
+        working_models = chat_models
         skipped = len(all_models) - len(working_models) - len(image_models)
         if skipped:
             print(f"  Skipped {skipped} non-chat / non-free model(s)")
@@ -1568,7 +1610,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
         entry: Dict[str, Any] = {
             "type": gomodel_type,
-            "api_key": f"${{{key_env}}}",
+            **_api_key_field(prov),
             "models": [model_config_entry(m) for m in config_models],
         }
         if write_url:
@@ -1644,7 +1686,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
     api_key = os.getenv(key_env, "")
     if args.api_key:
         api_key = args.api_key
-    if not api_key:
+    elif not api_key and not prov.get("keyless"):
         print(f"  ⚠️  {key_env} not set, skipping.")
         return 0, 0, 0, []
 
@@ -1857,7 +1899,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
     entry: Dict[str, Any] = {
         "type": gomodel_type,
-        "api_key": f"${{{key_env}}}",
+        **_api_key_field(prov),
         "models": [model_config_entry(m) for m in provider_models],
     }
 
@@ -1938,7 +1980,7 @@ def add_recovered_model(config: dict, name: str,
     if not isinstance(entry, dict):
         entry: Dict[str, Any] = {
             "type": prov["gomodel_type"],
-            "api_key": f"${{{prov['key_env']}}}",
+            **_api_key_field(prov),
             "models": [],
         }
         if prov["write_url"] and prov["probe_url"]:
@@ -1998,7 +2040,7 @@ def bulk_retry_http0(all_providers: Dict[str, Dict[str, Any]], config: dict,
             continue
         api_key = os.getenv(prov["key_env"], "") or args.api_key
         probe_url = os.path.expandvars(prov["probe_url"]) if prov["probe_url"] else None
-        if not api_key or not probe_url:
+        if (not api_key and not prov.get("keyless")) or not probe_url:
             print(f"  ⚠️  {name}: no API key or URL, keeping {len(pending[name])} "
                   f"cached failure(s) for later")
             continue
@@ -2039,6 +2081,9 @@ def build_cross_provider_vms(config: dict) -> int:
     if not isinstance(providers, dict):
         return 0
 
+    # Provider names are reserved too: `<name>` is every provider's own VM, built
+    # per-provider.
+    reserved = set(providers) | AGGREGATE_VM_SOURCES
     targets_by_norm: Dict[str, List[Dict]] = defaultdict(list)
     for prov_name, prov_data in providers.items():
         if not isinstance(prov_data, dict):
@@ -2061,12 +2106,13 @@ def build_cross_provider_vms(config: dict) -> int:
                     "target": f"{prov_name}/{mid}",
                 })
 
-    cross = {n: ts for n, ts in targets_by_norm.items() if len({t["provider"] for t in ts}) >= 2}
+    cross = {n: ts for n, ts in targets_by_norm.items()
+             if n not in reserved and len({t["provider"] for t in ts}) >= 2}
 
     vms = ensure_virtual_models(config)
 
     if not cross:
-        config["virtual_models"] = remove_vms_by_marker(vms, CROSS_MARKER, set())
+        config["virtual_models"] = remove_vms_by_marker(vms, CROSS_MARKER, reserved)
         return 0
 
     updated: Set[str] = set()
@@ -2090,7 +2136,8 @@ def build_cross_provider_vms(config: dict) -> int:
                 "targets": [{"model": t["target"]} for t in ts],
             })
 
-    config["virtual_models"] = remove_vms_by_marker(vms, CROSS_MARKER, set(cross))
+    config["virtual_models"] = remove_vms_by_marker(vms, CROSS_MARKER,
+                                                    set(cross) | reserved)
     return len(cross)
 
 

@@ -23,6 +23,10 @@ Resolution logic (handled by providers.py / sync.py):
 
 Optional keys on any entry:
   "api_key_env"  env var holding the key (default {NAME_UPPER}_API_KEY)
+  "keyless"      True when the offer needs NO credential: the key env is still
+                 named (so a later BYOK entry is a one-line edit) but an unset
+                 one never skips the provider, no `api_key` is written to
+                 config.yaml, and requests carry no auth header at all
   "media"        True for non-chat generators (image/video/audio): never probed,
                  never in a chat VM, reached via GoModel's passthrough route
   "free_suffix"  the offer names its own free ids by a suffix ("-free", ":free"):
@@ -74,6 +78,29 @@ PROVIDERS = {
     "ollama-cloud": {
         "type": "ollama",
         "base_url": "https://ollama.com/v1",
+    },
+
+    # Kilo Code's gateway (kilo.ai), GoModel's native `kilo` type. Named `kilo`,
+    # not `kilo-code`, so it matches the gateway's own documented provider and
+    # key variable (KILO_API_KEY) — declare that key later and the metered lane
+    # opens with no other edit.
+    #
+    # The free lane needs no credential at all: kilo.ai states it ("The gateway
+    # allows unauthenticated access for free models only … 200 requests per hour
+    # per IP") and it was measured 2026-10-04 — an anonymous GET /models lists
+    # 401 ids and 16 of the 17 free-suffixed ones answer a chat call, while the
+    # same requests with `Authorization: Bearer <bogus>` answer 401. Hence
+    # "keyless": the credential is skipped, the probe still sorts the listing.
+    #
+    # "free_suffix" is "free", not ":free": the two auto-routing ids
+    # (kilo-auto/free, openrouter/free) are free but carry no colon, and the
+    # filter is an endswith test — measured on the live listing, 17 ids end in
+    # "free", 15 of those in ":free".
+    "kilo": {
+        "type": "kilo",
+        "base_url": "https://api.kilo.ai/api/gateway",
+        "free_suffix": "free",
+        "keyless": True,
     },
 
     # ------------------------------------------------------------------ #

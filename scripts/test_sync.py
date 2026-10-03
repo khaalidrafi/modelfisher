@@ -365,6 +365,333 @@ class TestQuotaExhaustedIsFree:
 
 
 # --------------------------------------------------------------------------- #
+# Keyless providers: a free endpoint that needs no credential at all
+# --------------------------------------------------------------------------- #
+
+class TestKeylessProvider:
+    """Some free endpoints answer with NO credential: measured 2026-10-04, Kilo's
+    gateway served 16 of its 17 `free`-suffixed ids, vlm.run 3 of 24, uncloseai 1,
+    and llm7.io keyless *per id* — all of them with the Authorization header
+    absent entirely.
+
+    llmfisher could not catch any of them, for two separate reasons, and both are
+    the point of these tests:
+
+      1. an empty key env made `sync_provider` print "<ENV> not set, skipping" and
+         write nothing — so a host that needs no signup was deleted for having no
+         key (the no-working-models path purges the entry);
+      2. `_headers()` built `{"Authorization": "Bearer "}` from the empty string.
+         That is worse than sending nothing: an endpoint that ignores auth answers,
+         an endpoint that *checks* for a token 401s. This is the exact mistake that
+         made an earlier audit of these hosts report them as not-keyless.
+
+    A keyless provider therefore skips the *credential*, never the *probe* —
+    llm7.io proves a keyless host still mixes callable and auth-required ids in one
+    listing, so the probe is what sorts them."""
+
+    KILO = {"type": "kilo", "base_url": "https://api.kilo.ai/api/gateway",
+            "free_suffix": "free", "keyless": True}
+
+    def _listing(self):
+        # Shaped off the real thing: 401 ids listed, the free lane marked by a
+        # suffix, everything else a paid id that answers 401 to an anonymous call.
+        return [
+            {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "description": ""},
+            {"id": "qwen/qwen3.8-27b:free", "description": ""},
+            {"id": "kilo-auto/free", "description": ""},
+            {"id": "kilo-auto/efficient", "description": ""},
+        ]
+
+    def _args(self, tmp_path):
+        import argparse
+        return argparse.Namespace(
+            dry_run=False, api_key=None, timeout=5, retries=0,
+            retry_sleep=0, delay=0, cache_ttl=0, ignore_cache=True,
+            cache_file=tmp_path / "cache.json",
+        )
+
+    def _run(self, monkeypatch, tmp_path, entry, env_unset="KILO_API_KEY"):
+        import providers as sync_mod
+        monkeypatch.setattr(sync_mod, "fetch_models", lambda *a, **k: self._listing())
+        monkeypatch.setattr(sync_mod, "probe_model",
+                            lambda *a, **k: (_ for _ in ()).throw(
+                                AssertionError("probe_model must not be called for no-probe providers")))
+        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+        monkeypatch.delenv(env_unset, raising=False)
+        monkeypatch.setattr(sync_mod, "PROVIDERS", {"kilo": entry})
+        config = {
+            "providers": {},
+            "virtual_models": [
+                {"source": "free", "description": "all free", "strategy": "round_robin",
+                 "targets": [{"model": "groq/m1"}]},
+            ],
+        }
+        prov = sync_mod.resolve_provider("kilo", entry, {})
+        out = sync_mod.sync_provider("kilo", prov, config, {"entries": {}}, self._args(tmp_path))
+        return out, config
+
+    # --- the header is the whole bug -------------------------------------- #
+
+    def test_an_empty_credential_sends_no_authorization_header(self):
+        """Absent, not empty. `Bearer ` is a token, and a host that validates it
+        answers 401 — which is how a keyless endpoint gets mis-filed as paid."""
+        from providers import _headers
+        assert "Authorization" not in _headers("kilo", "")
+        assert _headers("kilo", "") == {"Content-Type": "application/json"}
+
+    def test_an_empty_credential_sends_no_goog_header_either(self):
+        from providers import _headers
+        assert "x-goog-api-key" not in _headers("gemini", "")
+
+    def test_a_real_key_still_sends_the_bearer_header(self):
+        """The keyless path must not weaken every other provider."""
+        from providers import _headers
+        assert _headers("groq", "gsk_x")["Authorization"] == "Bearer gsk_x"
+        assert _headers("gemini", "AIz")["x-goog-api-key"] == "AIz"
+
+    def test_the_probe_carries_no_header_for_a_keyless_provider(self):
+        from providers import _probe_openai_compat
+        seen = {}
+
+        def fake_post(url, **kwargs):
+            seen["url"] = url
+            seen["headers"] = kwargs.get("headers")
+            return MagicMock(status_code=200, text="{}")
+
+        import providers as p
+        with patch.object(p.requests, "post", fake_post):
+            res = _probe_openai_compat("kilo", "https://api.kilo.ai/api/gateway", "",
+                                       "qwen/qwen3.8-27b:free", 5, 0, 0)
+        assert res.status == p.ProbeResult.OK
+        assert "Authorization" not in seen["headers"]
+
+    # --- resolution and the registry -------------------------------------- #
+
+    def test_a_keyless_entry_resolves_keyless_with_its_own_type(self):
+        from providers import resolve_provider
+        prov = resolve_provider("kilo", self.KILO, {})
+        assert prov["keyless"] is True
+        assert prov["gomodel_type"] == "kilo"
+        assert prov["write_url"] is True
+        # GoModel's documented default for its native kilo type — declared as data
+        # so the entry cannot drift from the gateway's own routing.
+        assert prov["probe_url"] == "https://api.kilo.ai/api/gateway"
+        assert prov["key_env"] == "KILO_API_KEY"
+
+    def test_the_registry_declares_kilo_keyless_and_free_by_suffix(self):
+        from sync_config import PROVIDERS
+        entry = PROVIDERS["kilo"]
+        assert entry["keyless"] is True
+        assert entry["free_suffix"] == "free"
+        assert entry["type"] == "kilo"
+        assert entry["base_url"] == "https://api.kilo.ai/api/gateway"
+        assert "api_key_env" not in entry, "the convention already names it KILO_API_KEY"
+
+    # --- the sync must not skip, and must not invent a key ---------------- #
+
+    def test_a_keyless_provider_syncs_with_no_key_in_the_environment(
+            self, monkeypatch, tmp_path):
+        (tested, working, cached, _), config = self._run(
+            monkeypatch, tmp_path, dict(self.KILO))
+        assert working == 3, "the three `free`-suffixed ids, the paid one cut"
+        entry = config["providers"]["kilo"]
+        assert [m["id"] for m in entry["models"]] == [
+            "nvidia/nemotron-3-ultra-550b-a55b:free", "qwen/qwen3.8-27b:free",
+            "kilo-auto/free"]
+
+    def test_its_config_block_omits_api_key_rather_than_naming_an_empty_one(
+            self, monkeypatch, tmp_path):
+        """Writing `${KILO_API_KEY}` for a variable nobody sets would hand the
+        gateway an empty credential — the same `Bearer ` mistake, one layer up."""
+        (_, working, _, _), config = self._run(monkeypatch, tmp_path, dict(self.KILO))
+        entry = config["providers"]["kilo"]
+        assert "api_key" not in entry
+        assert entry["type"] == "kilo"
+        assert entry["base_url"] == "https://api.kilo.ai/api/gateway"
+
+    def test_its_models_reach_the_free_pool_and_its_own_vm(self, monkeypatch, tmp_path):
+        """Keyless is not client-only and not aggregate-excluded: the gateway can
+        call these, so they belong in the shared pools like any other catch."""
+        (_, _, _, _), config = self._run(monkeypatch, tmp_path, dict(self.KILO))
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert [t["model"] for t in vms["kilo"]["targets"]] == [
+            "kilo/nvidia/nemotron-3-ultra-550b-a55b:free",
+            "kilo/qwen/qwen3.8-27b:free", "kilo/kilo-auto/free"]
+        assert any(t["model"].startswith("kilo/") for t in vms["free"]["targets"])
+
+    def test_a_keyed_provider_still_refuses_without_its_key(self, monkeypatch, tmp_path):
+        """The gate is `keyless`, not "a key is now optional everywhere" — an
+        entry that needs a credential and lacks one must write nothing."""
+        entry = {k: v for k, v in self.KILO.items() if k != "keyless"}
+        (tested, working, cached, _), config = self._run(monkeypatch, tmp_path, entry)
+        assert working == 0
+        assert "kilo" not in config["providers"]
+
+
+# --------------------------------------------------------------------------- #
+# A no-probe listing states its own free ids — for the generators too
+# --------------------------------------------------------------------------- #
+
+class TestNoProbeSuffixCutsGenerators:
+    """`free_suffix` is a claim about *price*, not about modality: it says "every
+    id of mine ending in this string is free". So it must cut the generator half
+    of the listing exactly as it cuts the chat half.
+
+    Measured 2026-10-04 on the first kilo sync: its 401-id listing holds paid
+    generators (`google/gemini-3-pro-image`, …) and `split_models` runs before the
+    suffix cut, which was applied only to `chat_models`. All 11 of kilo's
+    generators were therefore declared for /v1/images/generations as if they were
+    free — and a paid generator on that route bills the user for the picture.
+    OpenRouter is the one provider this could not bite: its generator test is a
+    price check (`openrouter_image_is_free`), not a suffix."""
+
+    ENTRY = {"type": "kilo", "base_url": "https://api.kilo.ai/api/gateway",
+             "free_suffix": "free", "keyless": True}
+
+    LISTING = [
+        {"id": "qwen/qwen3.8-27b:free", "description": "chat",
+         "output_modalities": ["text"]},
+        {"id": "kilo-auto/free", "description": "Auto Free router",
+         "output_modalities": ["text"]},
+        {"id": "meta-llama/llama-4-maverick", "description": "paid chat",
+         "output_modalities": ["text"]},
+        # The generator rows carry the field kilo's own /models listing carries —
+        # `is_image_model` reads the provider's words, never a name.
+        {"id": "google/gemini-3-pro-image", "description": "Gemini 3 Pro Image",
+         "output_modalities": ["image", "text"]},
+        {"id": "bytedance/hy-image-preview-free", "description": "Hy Image preview",
+         "output_modalities": ["image", "text"]},
+    ]
+
+    def _sync(self, monkeypatch, tmp_path):
+        import argparse
+        import providers as p
+        monkeypatch.setattr(p, "fetch_models", lambda *a, **k: list(self.LISTING))
+        monkeypatch.setattr(p, "get_hardcoded_models", lambda n: None)
+        monkeypatch.delenv("KILO_API_KEY", raising=False)
+        monkeypatch.setattr(p, "PROVIDERS", {"kilo": dict(self.ENTRY)})
+        prov = p.resolve_provider("kilo", self.ENTRY, {})
+        config = {"providers": {}, "virtual_models": []}
+        args = argparse.Namespace(dry_run=False, api_key=None, timeout=5, retries=0,
+                                  retry_sleep=0, delay=0, cache_ttl=0,
+                                  ignore_cache=True, cache_file=tmp_path / "c.json")
+        p.sync_provider("kilo", prov, config, {"entries": {}}, args)
+        return config
+
+    def test_a_paid_generator_is_not_declared(self, monkeypatch, tmp_path):
+        config = self._sync(monkeypatch, tmp_path)
+        ids = [m["id"] for m in config["providers"]["kilo"]["models"]]
+        assert "google/gemini-3-pro-image" not in ids
+        assert "meta-llama/llama-4-maverick" not in ids
+
+    def test_a_free_generator_still_is(self, monkeypatch, tmp_path):
+        """The suffix is the listing's own word about the price, so a generator it
+        marks free keeps its place — that is what the `-image` pools are built of."""
+        config = self._sync(monkeypatch, tmp_path)
+        entry = config["providers"]["kilo"]
+        gen = [m for m in entry["models"] if m["id"] == "bytedance/hy-image-preview-free"]
+        assert gen, "the suffix marks it free, so it is declared"
+        assert gen[0]["metadata"]["modes"] == ["image_generation"]
+
+    def test_no_chat_target_is_a_generator(self, monkeypatch, tmp_path):
+        config = self._sync(monkeypatch, tmp_path)
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        models = [t["model"] for t in vms["kilo"]["targets"]]
+        assert models == ["kilo/qwen/qwen3.8-27b:free", "kilo/kilo-auto/free"]
+
+
+# --------------------------------------------------------------------------- #
+# Reserved VM names: a family pool never takes over another builder's VM
+# --------------------------------------------------------------------------- #
+
+class TestCrossProviderNeverNamesAReservedVm:
+    """A cross-provider pool is named after a *normalized model id*, and an id can
+    normalize to a name another builder already owns. Measured 2026-10-04: kilo
+    serves `kilo-auto/free` and OpenRouter serves `openrouter/free`, both of which
+    `normalize_model_id` turns into `free` — two providers, so the family `free`
+    existed, and `build_cross_provider_vms` took over the aggregate `free` VM,
+    replacing its 68 free chat targets with 3 router targets and stamping
+    `[cross-provider]` on its description. A client pointed at `free` lost the pool.
+
+    The same shape collides with any provider VM (`foo/kilo` + `bar/kilo` → the
+    family `kilo` would replace provider kilo's own VM), so the rule is by role,
+    not by string: a VM another builder owns is never a family pool."""
+
+    def _config(self):
+        return {
+            "providers": {
+                "openrouter": {"type": "openai", "models": [
+                    {"id": "openrouter/free"}, {"id": "qwen/qwen3.8-27b:free"}]},
+                "kilo": {"type": "kilo", "models": [
+                    {"id": "kilo-auto/free"}, {"id": "qwen/qwen3.8-27b:free"}]},
+            },
+            "virtual_models": [
+                {"source": "free", "description": "All free chat models from all providers",
+                 "strategy": "round_robin", "targets": [{"model": "groq/m1"}]},
+                {"source": "kilo", "description": "All kilo models",
+                 "strategy": "failover", "targets": [{"model": "kilo/kilo-auto/free"}]},
+            ],
+        }
+
+    def _vms(self, config):
+        return {vm["source"]: vm for vm in config["virtual_models"]}
+
+    def test_a_family_named_free_leaves_the_free_vm_alone(self):
+        config = self._config()
+        build_cross_provider_vms(config)
+        vms = self._vms(config)
+        assert vms["free"]["targets"] == [{"model": "groq/m1"}]
+        assert not vms["free"]["description"].startswith("[cross-provider]")
+
+    def test_a_real_family_still_gets_its_pool(self):
+        """The fix is a name rule, not a ban: `qwen3.8-27b` is a genuine family
+        served by two providers and must still be pooled."""
+        config = self._config()
+        build_cross_provider_vms(config)
+        vms = self._vms(config)
+        assert set(t["model"] for t in vms["qwen3.8-27b"]["targets"]) == {
+            "openrouter/qwen/qwen3.8-27b:free", "kilo/qwen/qwen3.8-27b:free"}
+
+    def test_a_family_named_like_a_provider_leaves_its_vm_alone(self, monkeypatch):
+        monkeypatch.setattr("providers.PROVIDERS", {
+            "openrouter": {"base_url": "https://openrouter.ai/api/v1"},
+            "kilo": {"base_url": "https://api.kilo.ai/api/gateway"},
+        })
+        config = self._config()
+        config["providers"]["openrouter"]["models"].append({"id": "foo/kilo"})
+        build_cross_provider_vms(config)
+        vms = self._vms(config)
+        assert vms["kilo"]["targets"] == [{"model": "kilo/kilo-auto/free"}]
+        assert not vms["kilo"]["description"].startswith("[cross-provider]")
+
+    def test_a_stale_hijack_survives_until_its_owner_rewrites_it(self, monkeypatch):
+        """`--cross-only` runs this builder with no provider sync, so a `free` VM
+        still wearing a marker from the old bug must not be *deleted* — the whole
+        aggregate pool would vanish until the next full sync."""
+        monkeypatch.setattr("providers.PROVIDERS", {
+            "openrouter": {"base_url": "https://openrouter.ai/api/v1"},
+            "kilo": {"base_url": "https://api.kilo.ai/api/gateway"},
+        })
+        config = self._config()
+        config["virtual_models"][0]["description"] = "[cross-provider] free across kilo, openrouter"
+        build_cross_provider_vms(config)
+        vms = self._vms(config)
+        assert vms["free"]["targets"] == [{"model": "groq/m1"}]
+
+    def test_the_free_vms_own_writer_reclaims_its_description(self):
+        """The repair lives with the owner, not with the hijacker: `put_in_free_vm`
+        is the one helper that writes `free` (all three sync flows call it), so the
+        aggregate description comes back on the first provider that syncs."""
+        from providers import put_in_free_vm
+        vm = {"source": "free", "strategy": "round_robin",
+              "description": "[cross-provider] free across kilo, openrouter",
+              "targets": [{"model": "groq/m1"}]}
+        put_in_free_vm("kilo", vm, [{"id": "kilo-auto/free"}])
+        assert vm["description"] == "All free chat models from all providers"
+        assert {"model": "kilo/kilo-auto/free"} in vm["targets"]
+
+
+# --------------------------------------------------------------------------- #
 # VM helpers
 # --------------------------------------------------------------------------- #
 
