@@ -925,34 +925,44 @@ sync.py runs agent sync after the config save (skip with `--no-agents`). Per-age
 Sources today:
 
 - `"aa"` (Artificial Analysis) — `rankings: ["intelligence", "coding"]` → `artificial_analysis_intelligence_index`, `artificial_analysis_coding_index`. No `failover` key, so **both** VMs are `failover` (measured in `config.yaml`: `aa-intelligence` failover/66, `aa-coding` failover/65) and both are paginated JSON behind `AA_API_KEY`.
-- `"arena"` (arena.ai Code Arena **WebDev** leaderboard) — `"kind": "page"`, `rankings: ["webdev"]`, field `rating` (arena's bootstrap Elo over ~830k votes).
+- `"arena"` (arena's Code Arena **WebDev** leaderboard) — `"kind": "public"`, `rankings: ["webdev"]`, field `rating` (arena's bootstrap Elo). Read from **arena's own CC-BY-4.0 dataset** on HuggingFace's `datasets-server`, not from arena.ai's page — see below.
 
-### A `kind: "page"` source: no key, and the rows come out of the HTML
+### A `kind: "public"` source: keyless JSON, and why arena is read from its dataset
 
-**ToS caveat, recorded once so nobody re-decides it blindly: arena.ai's terms forbid this fetch.** Their `robots.txt` says `User-Agent: *` with `Allow: /leaderboard/code/webdev` (and `Disallow: /api/`, `/nextjs-api/`, `/_next/` — none of which this source uses), but the terms of use prohibit "access[ing] the Services through programmatic or automated means" and using "spiders, robots, scrapers, crawlers … to 'scrape', extract, or download data, **including AI Service names, identifiers, or versions**, from any web pages", with a revocable exception granted only to public search engines. That is exactly what `arena` does. And the edge enforces the robots side of it in the other direction: `python-requests`' own user agent is answered with a Cloudflare "Just a moment..." **403**, so `BROWSER_USER_AGENT` is what gets a 200 — which means the code presents itself as a browser to pass a control the vendor put up. Low harm (one anonymous GET per sync, no login, no personal data, no paywall bypassed) is not the same as permitted. When robots.txt and the terms disagree, the terms bind. If the user has not actively chosen this source, comment `arena` out of `BENCHMARKS`; if they have, it is their call, made knowingly. **Read the terms before adding any future `kind: "page"` source, not just the endpoint** — that order is what let this one through.
+`source_needs_key()` is the ONE place that decides it (`!= "public"`), used by `fetch_benchmark_data`, `_benchmark_key_available` and `list_sources_line`. A public source has no key, no `api_key_env`, and prints `none (public)` in `--list-sources`. Its rows come from `_fetch_public_items()`, which walks the endpoint **offset by `PUBLIC_PAGE_SIZE` (100) until a page comes back short** — measured: `datasets-server` answers `422 "Parameter 'length' must not be greater than 100"` and the reply carries no total, so a short page is the only end-of-table signal there. Per-protocol mapping lives in `PUBLIC_PARSERS` (keyed by source name, like every other field map); an unknown name is refused by name, printing the parsers that exist.
 
-arena.ai has **no public leaderboard API** — measured: `https://arena.ai/api/leaderboard` and every other `/api/…` path answer `403 {"error":"Route not allowed"}` — but the ranking is public, so the source is the page itself and the credential requirement is skipped (`source_needs_key()` is the one place that decides it, used by both `fetch_benchmark_data` and `_benchmark_key_available`). `parse_arena_page()` reads the Next.js **flight payload** (`self.__next_f.push([1,"…"])` chunks, unescaped and joined by `_flight_payload()`) and takes the first `"entries":[…]` array that parses, mapping each row to the item shape `match_and_rank()` already reads: `modelDisplayName` → `name`, `modelKey` → `slug`, `rating` → `evaluations.rating`. **So a page source costs one anonymous GET and needs no matching code of its own.** `modelKey` is arena's own id with the serving route and the arena appended (`claude-opus-5.5-max-vertex-webdev`), which is why `modelDisplayName` is the matchable half.
+**The loop counts RAW rows, never filtered items.** `parse_arena_rows()` keeps only `category: "overall"`, so a whole page of another category yields zero items and *still* requested the next page. Stopping on a short item list would silently drop every leaderboard row after that page — the failure is invisible (a valid, shorter VM) so the count is deliberately taken before the filter.
 
-Failure shape is deliberate: a page whose payload no longer yields rows prints `no rows parsed from <url>` and returns `[]`, so the source is **skipped** — a third-party redesign can never abort a sync. A `kind: "page"` source with no entry in `PAGE_PARSERS` is refused by name, printing the parsers that do exist.
+**Why not the page, since arena.ai renders it.** This source was first built as `kind: "page"`: `parse_arena_page()` read the Next.js **flight payload** (`self.__next_f.push([1,"…"])`, first `"entries":[…]` array) out of the rendered HTML, because arena has no public API (measured: every `/api/…` path answers `403 {"error":"Route not allowed"}`). It needed two things that should never have been paired:
 
-Measured overlap: **5 of 137** arena rows hit this config's free-tier pool (`qwen3.8-27b`, `gemini/gemini-3.5-flash-lite`, `gemini/gemini-3.1-flash-lite-preview`, and OpenRouter's `inkling` / `inkling-small`), because the leaderboard is dominated by paid flagships. That is the honest size of `arena-webdev`: a short ranked head plus the `VM_FALLBACK_APPEND` tail — and the reason arena is **not** in `VM_RANKING_DEFAULT`, where a 5-model ranking would displace `aa-coding` as the order of every list VM. Name it per-VM in `VM_BENCHMARK_RANKING` instead.
+- **`requests`' own user agent got a Cloudflare "Just a moment…" 403; a browser string got 200.** So the code presented itself as something it is not, to pass a control the vendor installed.
+- **The terms prohibit the fetch anyway**: "access[ing] the Services through programmatic or automated means", and "spiders, robots, scrapers, crawlers … to 'scrape', extract, or download data, **including AI Service names, identifiers, or versions**, from any web pages". `robots.txt` *allows* `/leaderboard/code/webdev` — when the two disagree, the terms bind. A revocable exception is granted only to public search engines.
 
-**One page = one ranking.** `arena`'s ranking is in its URL (`/leaderboard/code/webdev`), so `agent` / `overall` need their own source entry, each with its own `BENCHMARK_FIELDS` row — the placeholder that once sat in `sync_config.py` promising three rankings from one JSON reply described an API that does not exist.
+And the alternative to the costume was worse, not better: a real headless `chromium --dump-dom` of that page (the `discovery.py` driver, system binary) on this machine produced **0 bytes in 120 s** — Cloudflare's JS challenge on a Celeron/4 GB — where `requests` had answered in under a second. `browser-use` is opt-in, lives only in `discovery.py`, costs 40–110 s a page here, and the llmfisher image has no chromium at all, so it cannot run under `docker compose run` either. A heavier browser fetched *specifically to clear a bot filter* is a larger evasion, not a smaller one — and it would still breach the same clause.
 
-`--list-sources` prints `none (page)` in the Key Env column for such a source (`list_sources_line()`), never a variable name nobody has to set.
+What replaced it is the same data with permission: [`lmarena-ai/leaderboard-dataset`](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) is arena's own publish-our-numbers dataset, **CC-BY-4.0**, and the `overall` category of its `latest` snapshot is the identical table — measured row-for-row (`claude-opus-5.5-max` 1817.84 at rank 1). `parse_arena_rows()` maps `model_name` → `name` **and** `slug` (it is the only name the dataset gives, and it is the display name the leaderboard shows) and `rating` → `evaluations.rating`, so no matching code changed. One request answers in ~0.6 s with `requests`' own user agent and no headers at all.
+
+The split is not 1:1 with the page and that is the useful part: the `webdev` config's `latest` split holds **300 rows — 137 `overall`, 113 `webdev`, 50 `image_to_webdev`**. `overall` is the 137-row leaderboard the site renders; the other categories re-rank the same models against a narrower task, so reading them as one table would rank a model twice at two different scores. **One dataset config = one ranking**: another category is another `BENCHMARKS` entry with its own `BENCHMARK_FIELDS` row, not a second value in `rankings`.
+
+Failure shape is deliberate and unchanged: a non-200, a body that is not JSON, or a page that yields no rows prints one line and returns `[]` — and a *later* page failing keeps the pages already read, because the ranking is best-first so a shorter head still orders the VM correctly. A third-party outage can cost a skipped source, never an aborted sync.
+
+Measured overlap: **5 of 137** arena rows hit this config's free-tier pool (`qwen3.8-27b`, `gemini/gemini-3.5-flash-lite`, `gemini/gemini-3.1-flash-lite-preview`, and OpenRouter's `inkling` / `inkling-small`), because the leaderboard is dominated by paid flagships (83 of 137 are `Proprietary`). That is the honest size of `arena-webdev`: a short ranked head plus the `VM_FALLBACK_APPEND` tail — and the reason arena is **not** in `VM_RANKING_DEFAULT`, where a 5-model ranking would displace `aa-coding` as the order of every list VM. Name it per-VM in `VM_BENCHMARK_RANKING` instead.
+
+`scripts/test_sync.py::TestArenaWebdevSource` (17 tests) is the spec, including `test_the_html_scraper_is_gone` — it asserts `BROWSER_USER_AGENT`, `parse_arena_page`, `PAGE_PARSERS` and `_flight_payload` do **not** exist on the module, so the deception route cannot come back quietly.
 
 Measured live (canonical `docker compose build` → `run --entrypoint python llmfisher scripts/benchmarks.py --sources arena`):
 
 ```
   Benchmark: ARENA
-  Fetching page...
+  Fetching rows from offset 0...
+  Fetching rows from offset 100...
   Total items: 137
   Matched 5 models against config
-  ✅ arena-webdev: 5 targets (+ 58 from 'free')   ✅ arena-webdev-multimodal: 2
-  arena-webdev-image: 17 (round_robin)            /v1/models: 135, all three present
 ```
 
 **A single-source run is noisy by design**: the other sources' rankings are in `VM_RANKING_DEFAULT`, so every list VM prints `ranking 'aa-coding' was not computed this run, skipping` and is left exactly as it was — no reorder and no strategy flip without the data to order by (`apply_vm_rankings` only touches a VM when at least one spec was actually available).
+
+**The rule for the next source like this**: a page is not "public" because it is public to a browser. Read the terms before the endpoint, and look for the vendor's own licensed dataset first — `HuggingFace` and a CC-BY license beat a scraped table even when the scrape works.
 
 ### VM ranking (`VM_BENCHMARK_RANKING` in `sync_config.py`)
 

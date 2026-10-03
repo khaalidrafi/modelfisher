@@ -717,112 +717,167 @@ class TestMatchAndRank:
 
 
 # --------------------------------------------------------------------------- #
-# benchmarks: a source that is a web page, not an API (arena.ai)
+# benchmarks: a public source — keyless HTTP JSON (arena's CC-BY leaderboard)
 # --------------------------------------------------------------------------- #
 
-def arena_page(rows):
-    """Wrap leaderboard rows in the shape arena.ai actually ships.
+def arena_dataset(rows):
+    """Wrap leaderboard rows in the shape HuggingFace's datasets-server answers.
 
-    The site has no public JSON API (measured: every /api/… path answers
-    403 {"error":"Route not allowed"}); its table is server-rendered and the
-    rows ride in the page's Next.js flight payload as `"entries":[…]`.
+    `lmarena-ai/leaderboard-dataset` (CC-BY-4.0) publishes arena's own numbers.
+    Its `webdev` config, `latest` split holds one row per (model, category) —
+    measured: 300 rows, of which 137 are `category: "overall"`, which is exactly
+    the 137-row table arena.ai renders at /leaderboard/code/webdev.
     """
-    fragment = ('"leaderboard":{"id":"leaderboard-sets/public/leaderboards/'
-                'webdev-overall-raw/leaderboard-snapshots/latest","entries":'
-                + json.dumps(rows) + "}")
-    return ('<html><body><script>self.__next_f.push([1,"'
-            + json.dumps(fragment)[1:-1]
-            + '"])</script></body></html>')
+    return {"features": [{"name": k} for k in
+                         ("model_name", "rating", "rank", "category")],
+            "rows": [{"row_idx": i, "row": row, "truncated_cells": []}
+                     for i, row in enumerate(rows)]}
 
 
 ARENA_ROWS = [
-    {"rank": 1, "modelKey": "claude-opus-5.5-max-vertex-webdev",
-     "modelDisplayName": "claude-opus-5.5-max", "rating": 1817.84, "votes": 1976},
-    {"rank": 2, "modelKey": "qwen3.8-27b-webdev",
-     "modelDisplayName": "qwen3.8-27b", "rating": 1420.10, "votes": 900},
-    {"rank": 3, "modelKey": "gpt-6-astra-max-webdev",
-     "modelDisplayName": "gpt-6-astra-max", "rating": 1789.10, "votes": 1500},
+    {"model_name": "claude-opus-5.5-max", "rating": 1817.84, "rank": 1,
+     "category": "overall", "license": "Proprietary"},
+    {"model_name": "qwen3.8-27b", "rating": 1420.10, "rank": 2,
+     "category": "overall", "license": "Apache 2.0"},
+    {"model_name": "gpt-6-astra-max", "rating": 1789.10, "rank": 3,
+     "category": "overall", "license": "Proprietary"},
+    # the same model's row for another category: a second table, not a second
+    # entry in this one, and reading it as one would rank a model twice.
+    {"model_name": "gpt-6-astra-max", "rating": 1700.00, "rank": 1,
+     "category": "image_to_webdev", "license": "Proprietary"},
 ]
 
 
+def arena_response(rows, status=200):
+    resp = MagicMock()
+    resp.status_code = status
+    resp.json.return_value = arena_dataset(rows)
+    resp.text = "leaderboard rows"
+    return resp
+
+
 class TestArenaWebdevSource:
-    def test_the_registry_declares_a_page_source_with_a_field_per_ranking(self):
-        """`kind: "page"` is how the registry says "no credential, and the
-        ranking lives in the HTML" — the mapping itself stays in benchmarks.py."""
+    def test_the_registry_declares_a_public_source_with_a_field_per_ranking(self):
+        """`kind: "public"` is how the registry says "no credential, plain JSON";
+        which field carries the score stays a benchmarks.py detail."""
         from sync_config import BENCHMARKS
         cfg = BENCHMARKS["arena"]
-        assert cfg["kind"] == "page"
-        assert cfg["url"] == "https://arena.ai/leaderboard/code/webdev"
+        assert cfg["kind"] == "public"
+        assert cfg["url"] == "https://datasets-server.huggingface.co/rows"
+        assert cfg["params"] == {
+            "dataset": "lmarena-ai/leaderboard-dataset",
+            "config": "webdev", "split": "latest"}
         assert cfg["rankings"] == ["webdev"]
         for ranking in cfg["rankings"]:
             assert ranking in BENCHMARK_FIELDS["arena"]
         assert "api_key_env" not in cfg
 
     def test_rows_become_the_item_shape_match_and_rank_already_reads(self):
-        """No new matching code: a page row is stamped into name/slug/evaluations,
-        so `arena-webdev` comes out of the same path `aa-coding` does."""
-        from benchmarks import parse_arena_page
-        items = parse_arena_page(arena_page(ARENA_ROWS))
+        """No new matching code: a dataset row is stamped into
+        name/slug/evaluations, so `arena-webdev` comes out of the same path
+        `aa-coding` does."""
+        from benchmarks import parse_arena_rows
+        items = parse_arena_rows(arena_dataset(ARENA_ROWS))
         assert items == [
-            {"name": "claude-opus-5.5-max",
-             "slug": "claude-opus-5.5-max-vertex-webdev",
+            {"name": "claude-opus-5.5-max", "slug": "claude-opus-5.5-max",
              "evaluations": {"rating": 1817.84}},
-            {"name": "qwen3.8-27b", "slug": "qwen3.8-27b-webdev",
+            {"name": "qwen3.8-27b", "slug": "qwen3.8-27b",
              "evaluations": {"rating": 1420.10}},
-            {"name": "gpt-6-astra-max", "slug": "gpt-6-astra-max-webdev",
+            {"name": "gpt-6-astra-max", "slug": "gpt-6-astra-max",
              "evaluations": {"rating": 1789.10}},
         ]
 
-    def test_the_page_ranking_creates_arena_webdev_in_best_first_order(self):
-        from benchmarks import parse_arena_page
+    def test_only_the_overall_category_is_the_leaderboard(self):
+        """The split carries several tables. Counted live: 300 rows, 137 of them
+        `overall` — the other categories re-rank the same models against a
+        narrower task, so taking them all would rank one model twice."""
+        from benchmarks import parse_arena_rows
+        items = parse_arena_rows(arena_dataset(ARENA_ROWS))
+        assert [i["name"] for i in items].count("gpt-6-astra-max") == 1
+
+    def test_the_ranking_creates_arena_webdev_in_best_first_order(self):
+        from benchmarks import parse_arena_rows
         target_map = {"qwen3-8-27b": "qwen3.8-27b",
                       "claude-opus-5-5-max": "anthropic/claude-opus-5.5-max"}
-        ranked = match_and_rank(parse_arena_page(arena_page(ARENA_ROWS)),
+        ranked = match_and_rank(parse_arena_rows(arena_dataset(ARENA_ROWS)),
                                 "arena", ["webdev"], target_map)
         assert ranked["arena-webdev"] == ["anthropic/claude-opus-5.5-max",
                                           "qwen3.8-27b"]
 
-    def test_a_page_that_lost_its_payload_costs_a_skipped_source_not_a_crash(self):
-        """A site reflow must never abort a sync: no rows, no exception."""
-        from benchmarks import parse_arena_page
-        assert parse_arena_page("<html>no script here</html>") == []
-        # rows without a rating are not leaderboard rows
-        assert parse_arena_page(arena_page([{"modelDisplayName": "x"}])) == []
-        # a chunk that is not a valid JS string is skipped, not fatal
-        assert parse_arena_page('<script>self.__next_f.push([1,"unterminated') == []
+    def test_a_row_without_a_name_or_a_rating_is_not_a_leaderboard_row(self):
+        from benchmarks import parse_arena_rows
+        assert parse_arena_rows(arena_dataset([{"category": "overall"}])) == []
+        assert parse_arena_rows(arena_dataset([
+            {"model_name": "x", "category": "overall"}])) == []
 
-    def test_a_page_source_needs_no_key_and_sends_no_credential(self):
+    def test_the_source_is_read_in_pages_of_the_endpoint_cap(self):
+        """Measured: /rows answers 422 "Parameter 'length' must not be greater
+        than 100", and this reply carries no total, so the walk is offset by
+        page_size until a page comes back short."""
         from benchmarks import fetch_benchmark_data
-        from sync_config import BENCHMARKS
-        resp = MagicMock()
-        resp.status_code = 200
-        resp.text = arena_page(ARENA_ROWS)
-        get = MagicMock(return_value=resp)
-        with patch.dict(os.environ, {}, clear=True), \
-             patch("benchmarks.requests.get", get):
-            items = fetch_benchmark_data("arena", BENCHMARKS["arena"])
-        assert len(items) == 3
-        headers = get.call_args.kwargs["headers"]
-        assert headers["accept"].startswith("text/html")
-        assert "x-api-key" not in headers
+        full = [{"model_name": f"m{i}", "rating": 1000 - i, "category": "overall"}
+                for i in range(100)]
+        tail = [{"model_name": "m100", "rating": 900, "category": "overall"}]
+        get = MagicMock(side_effect=[arena_response(full), arena_response(tail)])
+        cfg = {"url": "http://x", "kind": "public", "rankings": ["webdev"],
+               "params": {"dataset": "d", "config": "webdev", "split": "latest"}}
+        with patch("benchmarks.requests.get", get):
+            items = fetch_benchmark_data("arena", cfg)
+        assert len(items) == 101
+        offsets = [c.kwargs["params"]["offset"] for c in get.call_args_list]
+        assert offsets == [0, 100]
+        assert get.call_args_list[0].kwargs["params"]["length"] == 100
 
-    def test_the_page_is_read_with_a_browser_user_agent(self):
-        """The one fact that decides whether this source works at all: measured
-        against arena.ai from this machine, python-requests' own user agent gets
-        403 with a "Just a moment..." interstitial and a browser one gets 200 —
-        `user-agent` was the only header that changed the answer."""
-        from benchmarks import fetch_benchmark_data, BROWSER_USER_AGENT
-        resp = MagicMock()
-        resp.status_code = 200
-        resp.text = arena_page(ARENA_ROWS)
-        with patch("benchmarks.requests.get", MagicMock(return_value=resp)) as get:
-            fetch_benchmark_data("arena", {"url": "http://x", "kind": "page",
-                                           "rankings": ["webdev"]})
-        assert get.call_args.kwargs["headers"]["user-agent"] == BROWSER_USER_AGENT
-        assert BROWSER_USER_AGENT.startswith("Mozilla/5.0")
+    def test_a_short_page_ends_the_walk_without_an_extra_request(self):
+        from benchmarks import fetch_benchmark_data
+        get = MagicMock(return_value=arena_response(ARENA_ROWS))
+        cfg = {"url": "http://x", "kind": "public", "rankings": ["webdev"],
+               "params": {}}
+        with patch("benchmarks.requests.get", get):
+            items = fetch_benchmark_data("arena", cfg)
+        assert len(items) == 3
+        assert get.call_count == 1
+
+    def test_a_page_the_parser_rejects_whole_is_still_a_full_page(self):
+        """The walk counts RAW rows, not filtered ones. A page of 100
+        `image_to_webdev` rows yields zero items, and stopping there because the
+        result was short would silently drop every leaderboard row after it."""
+        from benchmarks import fetch_benchmark_data
+        noise = [{"model_name": f"n{i}", "rating": 100,
+                  "category": "image_to_webdev"} for i in range(2)]
+        get = MagicMock(side_effect=[arena_response(noise),
+                                     arena_response(ARENA_ROWS[:1])])
+        cfg = {"url": "http://x", "kind": "public", "rankings": ["webdev"],
+               "params": {}, "page_size": 2}
+        with patch("benchmarks.requests.get", get):
+            items = fetch_benchmark_data("arena", cfg)
+        assert get.call_count == 2
+        assert [i["name"] for i in items] == ["claude-opus-5.5-max"]
+
+    def test_the_authorized_fetch_sends_no_credential_and_no_browser_costume(self):
+        """The whole reason for this route: arena's dataset is CC-BY-4.0, so the
+        numbers are read where they are licensed, as themselves — no key, and no
+        user agent that is not what this program is."""
+        from benchmarks import fetch_benchmark_data
+        get = MagicMock(return_value=arena_response(ARENA_ROWS))
+        with patch("benchmarks.requests.get", get) as get:
+            fetch_benchmark_data("arena", {"url": "http://x", "kind": "public",
+                                           "rankings": ["webdev"], "params": {}})
+        # No header overrides at all: requests' own identity goes out, and the
+        # endpoint is one that answers it.
+        assert "headers" not in get.call_args.kwargs
+
+    def test_the_html_scraper_is_gone(self):
+        """Regression, not tidiness: the page route needed a browser user agent to
+        get past a filter the vendor put up, and its terms forbid the fetch. Those
+        names coming back would undo that decision silently."""
+        import benchmarks
+        for gone in ("BROWSER_USER_AGENT", "parse_arena_page", "PAGE_PARSERS",
+                     "_flight_payload", "_FLIGHT_CHUNK"):
+            assert not hasattr(benchmarks, gone), gone
 
     def test_an_api_source_without_its_key_still_refuses_to_run(self):
-        """The no-key path belongs to `kind: "page"` and to nothing else."""
+        """The no-key path belongs to `kind: "public"` and to nothing else."""
         from benchmarks import fetch_benchmark_data
         with patch.dict(os.environ, {}, clear=True), \
              patch("benchmarks.requests.get", MagicMock()) as get:
@@ -831,7 +886,7 @@ class TestArenaWebdevSource:
                        "rankings": ["coding"]}) == []
         assert not get.called
 
-    def test_a_page_source_is_available_to_the_ranking_chain_without_a_key(self):
+    def test_a_public_source_is_available_to_the_ranking_chain_without_a_key(self):
         """Otherwise VM_RANKING_DEFAULT could never name `arena-webdev`, and the
         chain would silently skip a source that has no key to set."""
         from benchmarks import _benchmark_key_available
@@ -839,16 +894,40 @@ class TestArenaWebdevSource:
             assert _benchmark_key_available("arena-webdev") is True
             assert _benchmark_key_available("aa-coding") is False
 
-    def test_a_page_source_without_a_parser_is_refused_by_name(self):
-        """`kind: "page"` is a promise benchmarks.py keeps per source: an unknown
+    def test_a_public_source_without_a_parser_is_refused_by_name(self):
+        """`kind: "public"` is a promise benchmarks.py keeps per source: an unknown
         one says which parsers exist rather than raising KeyError mid-sync."""
         from benchmarks import fetch_benchmark_data
         with patch.dict(os.environ, {"SOMEONELSE_API_KEY": "k"}), \
              patch("benchmarks.requests.get", MagicMock()) as get:
             assert fetch_benchmark_data(
-                "someonelse", {"url": "http://x", "kind": "page",
-                               "rankings": ["webdev"]}) == []
+                "someonelse", {"url": "http://x", "kind": "public",
+                               "rankings": ["webdev"], "params": {}}) == []
         assert not get.called
+
+    def test_a_body_that_is_not_json_costs_a_skipped_source_not_a_crash(self):
+        """A mirror that answers an HTML error page must never abort a sync."""
+        from benchmarks import fetch_benchmark_data
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.side_effect = ValueError("Expecting value")
+        resp.text = "<html>502 bad gateway</html>"
+        with patch("benchmarks.requests.get", MagicMock(return_value=resp)):
+            assert fetch_benchmark_data(
+                "arena", {"url": "http://x", "kind": "public",
+                          "rankings": ["webdev"], "params": {}}) == []
+
+    def test_a_later_page_failing_keeps_the_pages_already_read(self):
+        """The ranking is best-first, so a head this long still orders the VM;
+        dropping it because the tail failed would be the worse answer."""
+        from benchmarks import fetch_benchmark_data
+        get = MagicMock(side_effect=[arena_response(ARENA_ROWS),
+                                     arena_response([], status=500)])
+        cfg = {"url": "http://x", "kind": "public", "rankings": ["webdev"],
+               "params": {}, "page_size": 3}
+        with patch("benchmarks.requests.get", get):
+            items = fetch_benchmark_data("arena", cfg)
+        assert len(items) == 3
 
     def test_run_benchmarks_writes_the_arena_webdev_vm(self, tmp_path):
         from benchmarks import run_benchmarks
@@ -857,11 +936,11 @@ class TestArenaWebdevSource:
             "virtual_models": [],
         }
         with patch("benchmarks.fetch_benchmark_data",
-                   return_value=[{"name": "qwen3.8-27b", "slug": "qwen3.8-27b-webdev",
+                   return_value=[{"name": "qwen3.8-27b", "slug": "qwen3.8-27b",
                                   "evaluations": {"rating": 1420.1}}]), \
              patch("benchmarks.BENCHMARKS",
-                   {"arena": {"url": "http://x", "kind": "page",
-                              "rankings": ["webdev"]}}), \
+                   {"arena": {"url": "http://x", "kind": "public",
+                              "rankings": ["webdev"], "params": {}}}), \
              patch("benchmarks.VM_RANKING_DEFAULT", None):
             results = run_benchmarks(config, tmp_path / "config.yaml")
         vm = [v for v in config["virtual_models"] if v["source"] == "arena-webdev"][0]
@@ -869,12 +948,12 @@ class TestArenaWebdevSource:
         assert vm["strategy"] == "failover"
         assert results["arena-webdev"] == 1
 
-    def test_list_sources_does_not_promise_a_key_env_for_a_page(self, capsys):
+    def test_list_sources_does_not_promise_a_key_env_for_a_public(self, capsys):
         """A printed `ARENA_API_KEY` for a source that needs no key is a lie
         someone will go looking for a variable to set."""
         from benchmarks import list_sources_line
         assert "ARENA_API_KEY" not in list_sources_line(
-            "arena", {"url": "http://x", "kind": "page", "rankings": ["webdev"]})
+            "arena", {"url": "http://x", "kind": "public", "rankings": ["webdev"]})
         assert "AA_API_KEY" in list_sources_line(
             "aa", {"url": "http://x", "rankings": ["coding"]})
 
