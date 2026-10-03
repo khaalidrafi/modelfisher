@@ -179,9 +179,12 @@ PROVIDERS = {
 # Rankings in "rankings" but NOT in "failover" get round_robin strategy.
 # Defaults to all rankings if "failover" is omitted.
 #
-# "kind": "page" means the source has no API: the ranking is a public web page
-# whose table benchmarks.py reads out of the page itself, with NO key and no
-# `api_key_env` to set. One page = one ranking, named by the page's own URL.
+# "kind": "public" means the source needs no credential: it is a plain HTTP
+# endpoint that answers JSON, and "params" holds the query it wants. The
+# function that turns one response into ranked items lives in benchmarks.py
+# (PUBLIC_PARSERS), because that mapping is an implementation detail like every
+# other field map. Read a public dataset you are licensed to read — a vendor's
+# rendered page is not a "public" source, its terms decide that.
 # --------------------------------------------------------------------------- #
 
 BENCHMARKS = {
@@ -193,18 +196,25 @@ BENCHMARKS = {
     },
 
     # arena.ai's Code Arena WebDev leaderboard: models judged by humans voting on
-    # the websites they built. Read from the rendered page (arena has no public
-    # API — every /api/… path answers 403 {"error":"Route not allowed"}), so this
-    # costs one anonymous GET. Ranked by `rating`, arena's bootstrap Elo over
-    # ~830k votes; the ranking's own name is the page, `webdev`.
+    # the websites they built. Read from arena's OWN dataset on HuggingFace —
+    # lmarena-ai/leaderboard-dataset, CC-BY-4.0 — because that is where these
+    # numbers are licensed for reuse. arena.ai itself has no public API (every
+    # /api/… path answers 403 {"error":"Route not allowed"}) and its terms forbid
+    # fetching the page programmatically, so the page is not read.
+    # Ranked by `rating`, arena's bootstrap Elo; `webdev` is the dataset config,
+    # and the `overall` category of its latest snapshot is the 137-row table the
+    # site shows (measured: 300 rows in the split — 137 overall, 113 webdev, 50
+    # image_to_webdev).
     # Measured overlap with this config's free-tier pool: 5 of 137 rows — arena
     # mostly ranks paid flagships — so `arena-webdev` is a short ranked head plus
     # the VM_FALLBACK_APPEND tail. Not in VM_RANKING_DEFAULT: a 5-model ranking
     # must not displace aa-coding as the order of every list VM. Put
     # "arena-webdev" in VM_BENCHMARK_RANKING for a VM that wants it.
     "arena": {
-        "url": "https://arena.ai/leaderboard/code/webdev",
-        "kind": "page",
+        "url": "https://datasets-server.huggingface.co/rows",
+        "kind": "public",
+        "params": {"dataset": "lmarena-ai/leaderboard-dataset",
+                   "config": "webdev", "split": "latest"},
         "rankings": ["webdev"],
     },
 

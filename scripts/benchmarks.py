@@ -18,7 +18,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -51,8 +50,9 @@ BENCHMARK_FIELDS: Dict[str, Dict[str, str]] = {
         "intelligence": "artificial_analysis_intelligence_index",
         "coding": "artificial_analysis_coding_index",
     },
-    # One arena page is one ranking, and its rows carry the score in `rating`
-    # (the bootstrap Elo of that arena). `webdev` is the page the URL names.
+    # arena's rows carry the score in `rating` (the bootstrap Elo of that
+    # arena). `webdev` is the dataset config it reads, and one config is one
+    # ranking — the `overall` category of its latest snapshot.
     "arena": {
         "webdev": "rating",
     },
@@ -126,115 +126,110 @@ def build_target_map(config: dict) -> Dict[str, str]:
 # --------------------------------------------------------------------------- #
 
 def source_needs_key(source_cfg: Dict[str, Any]) -> bool:
-    """`kind: "page"` is a public page read with no credential; anything else
-    is an API and needs one. Decides both the fetch and whether the source can
-    ever appear in VM_RANKING_DEFAULT (see _benchmark_key_available)."""
-    return source_cfg.get("kind", "api") != "page"
+    """`kind: "public"` is a keyless HTTP endpoint that answers JSON; anything
+    else is a private API and needs one. Decides both the fetch and whether the
+    source can ever appear in VM_RANKING_DEFAULT (see _benchmark_key_available)."""
+    return source_cfg.get("kind", "api") != "public"
 
 
-# Next.js App Router ships the page's data as a "flight" payload: a series of
-# self.__next_f.push([1,"<escaped string>"]) calls whose contents, once
-# unescaped, contain the JSON the component rendered with.
-_FLIGHT_CHUNK = re.compile(
-    r'self\.__next_f\.push\(\[\s*\d+\s*,\s*"((?:[^"\\]|\\.)*)"\s*\]\)')
+# HuggingFace's datasets-server will not return more than this many rows per
+# request (measured: length=200 answers 422 "Parameter 'length' must not be
+# greater than 100") and says no total, so a public source is walked offset by
+# offset until a page comes back short.
+PUBLIC_PAGE_SIZE = 100
+
+# Which row of arena's dataset is a row of the leaderboard. See parse_arena_rows.
+ARENA_CATEGORY = "overall"
 
 
-def _flight_payload(html: str) -> str:
-    """Every flight chunk in `html`, unescaped and joined into one string.
+def parse_arena_rows(payload: Dict[str, Any]) -> List[Dict]:
+    """arena's own leaderboard rows, in the item shape match_and_rank reads.
 
-    A chunk that will not unescape is skipped: one truncated script must not
-    cost the rows the other chunks carry.
+    The source is lmarena-ai/leaderboard-dataset (CC-BY-4.0) on HuggingFace's
+    datasets-server: arena publishes its own numbers there, which is where this
+    ranking is read. arena.ai itself has no public API (measured: every /api/…
+    path answers 403 "Route not allowed") and its terms forbid fetching the page
+    programmatically — the licensed dataset and the scraped table were the same
+    137 rows, so nothing is lost by asking permission first.
+
+    Each row becomes {"name": model_name, "slug": model_name, "evaluations":
+    {"rating": …}}. `model_name` is the display name the leaderboard shows and
+    the only name the dataset gives, so it is both halves of the match.
+
+    Only `category: "overall"` counts. Measured on the `webdev` config's `latest`
+    split: 300 rows — 137 `overall`, 113 `webdev`, 50 `image_to_webdev` — and the
+    other categories re-rank the same models against a narrower task, so reading
+    them as one table would rank a model twice at two different scores.
     """
-    out = []
-    for raw in _FLIGHT_CHUNK.findall(html):
-        try:
-            out.append(json.loads(f'"{raw}"'))
-        except ValueError:
-            continue
-    return "".join(out)
-
-
-def parse_arena_page(html: str) -> List[Dict]:
-    """arena.ai leaderboard rows, in the item shape match_and_rank already reads.
-
-    Each row of the page's `"entries":[…]` array becomes
-    {"name": modelDisplayName, "slug": modelKey, "evaluations": {"rating": …}},
-    so a page source needs no matching code of its own. A row with no name or no
-    rating is dropped, and a page with no parsable table yields [] so the source
-    is skipped with one printed line: this reads a third party's HTML, and a
-    redesign must cost a skipped source, never an aborted sync.
-
-    `modelDisplayName` is the matchable name; `modelKey` is arena's own id with
-    the serving route and the arena suffix in it (`claude-opus-5.5-max-vertex-
-    webdev`), so it is carried as the slug and rarely matches anything.
-    """
-    payload = _flight_payload(html)
-    decoder = json.JSONDecoder()
     items: List[Dict] = []
-    for m in re.finditer(r'"entries":\s*(\[)', payload):
-        try:
-            rows, _ = decoder.raw_decode(payload[m.start(1):])
-        except ValueError:
+    for entry in payload.get("rows") or []:
+        row = entry.get("row") if isinstance(entry, dict) else None
+        if not isinstance(row, dict) or row.get("category") != ARENA_CATEGORY:
             continue
-        if not isinstance(rows, list):
-            continue
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            name, rating = row.get("modelDisplayName"), row.get("rating")
-            if name and rating is not None:
-                items.append({"name": str(name),
-                              "slug": str(row.get("modelKey") or ""),
-                              "evaluations": {"rating": rating}})
-        if items:
-            break          # the first table that parses is the leaderboard
+        name, rating = row.get("model_name"), row.get("rating")
+        if name and rating is not None:
+            items.append({"name": str(name), "slug": str(name),
+                          "evaluations": {"rating": rating}})
     return items
 
 
-# Which function reads a `kind: "page"` source's HTML. Keyed by source name, so
-# sync_config.py stays the minimal registry it is for every other domain.
-PAGE_PARSERS: Dict[str, Callable[[str], List[Dict]]] = {
-    "arena": parse_arena_page,
+# Which function turns a `kind: "public"` source's JSON into items. Keyed by
+# source name, so sync_config.py stays the minimal registry it is for every
+# other domain.
+PUBLIC_PARSERS: Dict[str, Callable[[Any], List[Dict]]] = {
+    "arena": parse_arena_rows,
 }
 
-# Cloudflare answers 403 with a "Just a moment..." interstitial for
-# python-requests' own user agent, and 200 with a browser one — measured from
-# this machine against arena.ai, where `user-agent` was the only header that
-# changed the answer (no browser, no cookies, no JS challenge). A page source is
-# a public ranking, so it is read with the headers a public reader sends.
-BROWSER_USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                      "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
 
-
-def _fetch_page_items(source_name: str, source_cfg: Dict[str, Any]) -> List[Dict]:
-    parser = PAGE_PARSERS.get(source_name)
+def _fetch_public_items(source_name: str, source_cfg: Dict[str, Any]) -> List[Dict]:
+    parser = PUBLIC_PARSERS.get(source_name)
     if parser is None:
-        known = ", ".join(sorted(PAGE_PARSERS)) or "none yet"
-        print(f"  ⚠️  {source_name}: kind 'page' has no parser in benchmarks.py "
+        known = ", ".join(sorted(PUBLIC_PARSERS)) or "none yet"
+        print(f"  ⚠️  {source_name}: kind 'public' has no parser in benchmarks.py "
               f"(known: {known}), skipping.")
         return []
 
     url = source_cfg["url"]
-    print(f"  Fetching page...")
-    try:
-        r = requests.get(url, timeout=30, headers={
-            "accept": "text/html,application/xhtml+xml",
-            "user-agent": BROWSER_USER_AGENT,
-        })
-    except requests.RequestException as e:
-        print(f"  ❌ Request failed: {e}")
-        return []
-    if r.status_code != 200:
-        print(f"  ❌ HTTP {r.status_code}: {r.text[:200]}")
-        return []
+    params = dict(source_cfg.get("params") or {})
+    size = int(source_cfg.get("page_size") or PUBLIC_PAGE_SIZE)
+    items: List[Dict] = []
+    offset = 0
+    while True:
+        print(f"  Fetching rows from offset {offset}...")
+        try:
+            r = requests.get(url, timeout=30,
+                             params={**params, "offset": offset, "length": size})
+        except requests.RequestException as e:
+            print(f"  ❌ Request failed: {e}")
+            break
+        if r.status_code != 200:
+            print(f"  ❌ HTTP {r.status_code}: {r.text[:200]}")
+            break
+        try:
+            payload = r.json()
+        except ValueError:
+            print(f"  ❌ {url} answered 200 with a body that is not JSON: "
+                  f"{r.text[:120]}")
+            break
+        if not isinstance(payload, dict):
+            print(f"  ❌ {url} answered a {type(payload).__name__}, not an object.")
+            break
 
-    items = parser(r.text)
+        # The page length is judged on RAW rows, never on the filtered ones: a
+        # whole page the parser rejects is still a full page, and stopping there
+        # would silently drop every leaderboard row after it.
+        raw = payload.get("rows") or []
+        items.extend(parser(payload))
+        if len(raw) < size:
+            break                     # a short page is the last page
+        offset += size
+
     if items:
         print(f"  Total items: {len(items)}")
         return items
     # Say it once, and say what it costs: the source is skipped, no VM is written.
-    print(f"  ❌ no rows parsed from {url}: the page layout changed, or that "
-          f"ranking lives at a different URL. Source skipped.")
+    print(f"  ❌ no rows parsed from {url}: that dataset/config/split holds no "
+          f"leaderboard rows. Source skipped.")
     return []
 
 
@@ -245,9 +240,9 @@ def _get_api_key(source_name: str, source_cfg: Dict[str, Any]) -> str:
 
 
 def list_sources_line(name: str, source_cfg: Dict[str, Any]) -> str:
-    """One --list-sources row. A page source prints no key env, because naming
+    """One --list-sources row. A public source prints no key env, because naming
     one would send the reader off to set a variable the fetch never asks for."""
-    key_env = ("none (page)" if not source_needs_key(source_cfg)
+    key_env = ("none (public)" if not source_needs_key(source_cfg)
                else source_cfg.get("api_key_env") or f"{name.upper()}_API_KEY")
     return f"{name:<10} {key_env:<20} {', '.join(source_cfg.get('rankings', []))}"
 
@@ -255,7 +250,7 @@ def list_sources_line(name: str, source_cfg: Dict[str, Any]) -> str:
 def fetch_benchmark_data(source_name: str, source_cfg: Dict[str, Any]) -> List[Dict]:
     url = source_cfg["url"]
     if not source_needs_key(source_cfg):
-        return _fetch_page_items(source_name, source_cfg)
+        return _fetch_public_items(source_name, source_cfg)
 
     api_key = _get_api_key(source_name, source_cfg)
     paginated = source_cfg.get("paginated", False)
@@ -516,7 +511,7 @@ def normalize_specs(spec: Any) -> List[str]:
 def _benchmark_key_available(spec: str) -> bool:
     """True when the benchmark behind a "<benchmark>-<ranking>" spec can run.
 
-    An API source can run when its key is set; a `kind: "page"` source always
+    An API source can run when its key is set; a `kind: "public"` source always
     can, because there is no key to set — without that, VM_RANKING_DEFAULT could
     never name `arena-webdev` and the chain would silently skip it.
     """
