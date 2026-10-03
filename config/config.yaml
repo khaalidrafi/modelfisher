@@ -1,7 +1,7 @@
 # GoModel config.yaml
-# Last auto-updated (sync.py): 2026-10-03T19:31:00.563107
-# Providers synced: ollama-cloud
-# Cross-provider virtual models: 5
+# Last auto-updated (sync.py): 2026-10-03T20:03:28.862444
+# Providers synced: navyai, tokenharbor
+# Cross-provider virtual models: 6
 # Image-generation pools: 30 model(s)
 # Auto-managed by sync.py
 providers:
@@ -126,14 +126,26 @@ providers:
       description: Gemini 3.1 Flash Lite
     - id: gemini-3.1-flash-lite-preview
       description: Gemini 3.1 Flash Lite Preview
+    - id: gemini-3.5-flash
+      description: Gemini 3.5 Flash
     - id: gemini-3.5-flash-lite
       description: Gemini 3.5 Flash Lite
+    - id: gemini-3.6-flash
+      description: Gemini 3.6 Flash
+    - id: gemini-3.7-flash
+      description: Gemini 3.7 Flash
+    - id: gemini-3.8-flash
+      description: Gemini 3.8 Flash
+    - id: gemini-flash-latest
+      description: Latest release of Gemini Flash
     - id: gemini-flash-lite-latest
       description: Latest release of Gemini Flash-Lite
     - id: gemini-robotics-er-2-preview
       description: Gemini Robotics-ER 2 Preview
     - id: gemma-4-26b-a4b-it
       description: Gemma 4 26B A4B IT
+    - id: gemma-4-31b-it
+      description: Gemma 4 31B IT
     - id: gemini-2.5-flash-image
       description: Gemini 2.5 Flash Preview Image
       metadata:
@@ -191,6 +203,10 @@ providers:
     type: openai
     api_key: ${OPENCODE_API_KEY}
     models:
+    - id: fledge-alpha-free
+      description: ''
+    - id: ling-3.1-flash-free
+      description: ''
     - id: longcat-2.5-preview-free
       description: ''
     - id: mimo-v2.5-free
@@ -220,6 +236,8 @@ providers:
     type: openrouter
     api_key: ${OPENROUTER_API_KEY}
     models:
+    - id: apodex/apodex-1.1-mini:free
+      description: Apodex 1.1 Mini is a reasoning-first model from Apodex, built for complex, long-horizon research and forecasting tasks. It works directly with files, data, code, and tools to produce verifiable results,...
     - id: cohere/north-mini-code:free
       description: North Mini Code is Cohere's first agentic coding model and the debut of its North family. A sparse mixture-of-experts model with 30B total parameters and 3B active, it is optimized...
     - id: dots-studio/dots-3-note-preview:free
@@ -230,6 +248,8 @@ providers:
       description: Gemma 4 31B Instruct is Google DeepMind's 30.7B dense multimodal model supporting text and image input with text output. Features a 256K token context window, configurable thinking/reasoning mode, native function...
     - id: inclusionai/ling-3.0-flash-sante:free
       description: Ling 3.0 Flash Sante is a health and medicine-focused mixture-of-experts model from InclusionAI, built on Ling 3.0 Flash with 5.1B active parameters out of 124B total. It is designed for...
+    - id: inclusionai/ling-3.1-flash
+      description: Ling 3.1 Flash is a hybrid reasoning mixture-of-experts model from inclusionAI, with 25B active parameters out of 560B total.
     - id: liquid/lfm-2.5-2.6b:free
       description: LFM2.5-2.6B is a compact reasoning model from Liquid AI. It is suited for agent workflows, data extraction, RAG, and long-context processing. Liquid advises against using it for agentic coding or...
     - id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
@@ -261,7 +281,7 @@ providers:
     api_key: ${GMI_API_KEY}
     models:
     - id: hy-image-v3.5-preview
-      description: 'Tencent Hunyuan Hy-Image 3.5 preview: text-to-image plus up to 5 reference images, 1K-2K output (4K by size). Free on GMI Cloud until 2026-10-01, per-image pricing after that. Generation is synchronous (10-60s); passthrough-only, not a chat model.'
+      description: 'Tencent Hunyuan Hy-Image 3.5 preview: text-to-image plus up to 5 reference images, 1K-2K output (4K by size). Free on GMI Cloud until 2026-10-08, per-image pricing after that. Generation is synchronous (10-60s); passthrough-only, not a chat model.'
       metadata:
         modes:
         - image_generation
@@ -386,6 +406,10 @@ virtual_models:
   description: All free chat models from all providers
   strategy: failover
   targets:
+  - model: gemini/gemini-3.8-flash
+  - model: gemini/gemini-3.7-flash
+  - model: gemini/gemini-3.5-flash
+  - model: gemini/gemini-3.6-flash
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: openrouter/thinkingmachines/inkling-small:free
   - model: openrouter/thinkingmachines/inkling:free
@@ -398,6 +422,7 @@ virtual_models:
   - model: openrouter/nvidia/nemotron-3.5-lightning:free
   - model: cloudflare/@cf/openai/gpt-oss-20b
   - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+  - model: openrouter/inclusionai/ling-3.1-flash
   - model: groq/qwen/qwen3.8-27b
   - model: gemini/gemini-3-flash-preview
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
@@ -428,13 +453,22 @@ virtual_models:
   - model: gemini/antigravity-preview-09-2026
   - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-latest
   - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
+  - model: gemini/gemma-4-31b-it
   - model: groq/allam-2-7b
   - model: groq/meta-llama/llama-prompt-guard-2-22m
   - model: groq/meta-llama/llama-prompt-guard-2-86m
   - model: groq/openai/gpt-oss-safeguard-20b
+  - model: ollama-cloud/gemma4:31b
+  - model: ollama-cloud/gpt-oss:120b
+  - model: ollama-cloud/gpt-oss:20b
+  - model: ollama-cloud/nemotron-3-nano:30b
+  - model: ollama-cloud/nemotron-3-super
+  - model: ollama-cloud/nemotron-3-ultra
+  - model: openrouter/apodex/apodex-1.1-mini:free
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -448,12 +482,6 @@ virtual_models:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
-  - model: ollama-cloud/gemma4:31b
-  - model: ollama-cloud/gpt-oss:120b
-  - model: ollama-cloud/gpt-oss:20b
-  - model: ollama-cloud/nemotron-3-nano:30b
-  - model: ollama-cloud/nemotron-3-super
-  - model: ollama-cloud/nemotron-3-ultra
 - source: cloudflare
   description: All working cloudflare models
   strategy: failover
@@ -486,6 +514,10 @@ virtual_models:
   description: All working gemini models
   strategy: failover
   targets:
+  - model: gemini/gemini-3.8-flash
+  - model: gemini/gemini-3.7-flash
+  - model: gemini/gemini-3.5-flash
+  - model: gemini/gemini-3.6-flash
   - model: gemini/gemini-3.5-flash-lite
   - model: gemini/gemini-3.1-flash-lite-preview
   - model: gemini/gemini-3-flash-preview
@@ -494,9 +526,11 @@ virtual_models:
   - model: gemini/antigravity-preview-09-2026
   - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-latest
   - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
+  - model: gemini/gemma-4-31b-it
 - source: groq
   description: All working groq models
   strategy: failover
@@ -513,6 +547,8 @@ virtual_models:
   strategy: failover
   targets:
   - model: opencode/nemotron-3.5-lightning-free
+  - model: opencode/ling-3.1-flash-free
+  - model: opencode/fledge-alpha-free
   - model: opencode/longcat-2.5-preview-free
   - model: opencode/mimo-v2.5-free
   - model: opencode/mimo-v2.6-flash-free
@@ -528,35 +564,35 @@ virtual_models:
   - model: zai/glm-4.6v-flash
 - source: gemma-4-26b-a4b-it
   description: '[cross-provider] gemma-4-26b-a4b-it across cloudflare, gemini, openrouter'
-  strategy: failover
+  strategy: round_robin
   targets:
   - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
   - model: gemini/gemma-4-26b-a4b-it
   - model: openrouter/google/gemma-4-26b-a4b-it:free
 - source: gpt-oss-120b
   description: '[cross-provider] gpt-oss-120b across cloudflare, groq, ollama-cloud'
-  strategy: failover
+  strategy: round_robin
   targets:
   - model: cloudflare/@cf/openai/gpt-oss-120b
   - model: groq/openai/gpt-oss-120b
   - model: ollama-cloud/gpt-oss:120b
 - source: gpt-oss-20b
   description: '[cross-provider] gpt-oss-20b across cloudflare, groq, ollama-cloud'
-  strategy: failover
+  strategy: round_robin
   targets:
   - model: cloudflare/@cf/openai/gpt-oss-20b
   - model: groq/openai/gpt-oss-20b
   - model: ollama-cloud/gpt-oss:20b
 - source: qwen3.8-27b
   description: '[cross-provider] qwen3.8-27b across cloudflare, groq, openrouter'
-  strategy: failover
+  strategy: round_robin
   targets:
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: groq/qwen/qwen3.8-27b
   - model: openrouter/qwen/qwen3.8-27b:free
 - source: glm-4.7-flash
   description: '[cross-provider] glm-4.7-flash across cloudflare, zai'
-  strategy: failover
+  strategy: round_robin
   targets:
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
   - model: zai/glm-4.7-flash
@@ -572,6 +608,8 @@ virtual_models:
   - model: openrouter/cohere/north-mini-code:free
   - model: openrouter/nvidia/nemotron-3.5-lightning:free
   - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+  - model: openrouter/inclusionai/ling-3.1-flash
+  - model: openrouter/apodex/apodex-1.1-mini:free
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -582,27 +620,6 @@ virtual_models:
   - model: openrouter/poolside/laguna-s-2.1:free
   - model: openrouter/poolside/laguna-xs-2.1:free
   - model: openrouter/stealth/space-bunny-alpha
-- source: multimodal
-  description: Models supporting multimodal (image) input
-  strategy: failover
-  targets:
-  - model: cloudflare/@cf/qwen/qwen3.8-27b
-  - model: openrouter/thinkingmachines/inkling-small:free
-  - model: openrouter/thinkingmachines/inkling:free
-  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
-  - model: groq/qwen/qwen3.8-27b
-  - model: gemini/gemini-2.5-flash
-  - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
-  - model: cloudflare/@cf/meta/llama-4-scout-17b-16e-instruct
-  - model: cloudflare/@cf/moondream/moondream3.1-9B-A2B
-  - model: openrouter/dots-studio/dots-3-note-preview:free
-  - model: openrouter/google/gemma-4-26b-a4b-it:free
-  - model: openrouter/google/gemma-4-31b-it:free
-  - model: openrouter/nvidia/nemotron-3.5-content-safety:free
-  - model: openrouter/openrouter/free
-  - model: openrouter/qwen/qwen3.8-27b:free
-  - model: openrouter/stealth/space-bunny-alpha
-  - model: zai/glm-4.6v-flash
 - source: free-image
   description: All image-generation models from all providers
   strategy: round_robin
@@ -788,11 +805,43 @@ virtual_models:
   - model: ollama-cloud/nemotron-3-nano:30b
   - model: ollama-cloud/nemotron-3-super
   - model: ollama-cloud/nemotron-3-ultra
-- source: aa-intelligence
-  description: Ranked by AA intelligence (18 models) + 54 from 'free'
+- source: multimodal
+  description: Models supporting multimodal (image) input
   strategy: failover
   targets:
+  - model: cloudflare/@cf/qwen/qwen3.8-27b
+  - model: openrouter/thinkingmachines/inkling-small:free
+  - model: openrouter/thinkingmachines/inkling:free
+  - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+  - model: groq/qwen/qwen3.8-27b
+  - model: gemini/gemini-2.5-flash
+  - model: cloudflare/@cf/google/gemma-4-26b-a4b-it
+  - model: cloudflare/@cf/meta/llama-4-scout-17b-16e-instruct
+  - model: cloudflare/@cf/moondream/moondream3.1-9B-A2B
+  - model: openrouter/dots-studio/dots-3-note-preview:free
+  - model: openrouter/google/gemma-4-26b-a4b-it:free
+  - model: openrouter/google/gemma-4-31b-it:free
+  - model: openrouter/nvidia/nemotron-3.5-content-safety:free
+  - model: openrouter/openrouter/free
+  - model: openrouter/qwen/qwen3.8-27b:free
+  - model: openrouter/stealth/space-bunny-alpha
+  - model: zai/glm-4.6v-flash
+- source: gemma-4-31b-it
+  description: '[cross-provider] gemma-4-31b-it across gemini, openrouter'
+  strategy: round_robin
+  targets:
+  - model: gemini/gemma-4-31b-it
+  - model: openrouter/google/gemma-4-31b-it:free
+- source: aa-intelligence
+  description: Ranked by AA intelligence (23 models) + 57 from 'free'
+  strategy: failover
+  targets:
+  - model: openrouter/inclusionai/ling-3.1-flash
+  - model: gemini/gemini-3.8-flash
+  - model: gemini/gemini-3.7-flash
+  - model: gemini/gemini-3.6-flash
   - model: qwen3.8-27b
+  - model: gemini/gemini-3.5-flash
   - model: gemini/gemini-3-flash-preview
   - model: openrouter/thinkingmachines/inkling-small:free
   - model: openrouter/thinkingmachines/inkling:free
@@ -838,13 +887,22 @@ virtual_models:
   - model: gemini/antigravity-preview-09-2026
   - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-latest
   - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
+  - model: gemini/gemma-4-31b-it
   - model: groq/allam-2-7b
   - model: groq/meta-llama/llama-prompt-guard-2-22m
   - model: groq/meta-llama/llama-prompt-guard-2-86m
   - model: groq/openai/gpt-oss-safeguard-20b
+  - model: ollama-cloud/gemma4:31b
+  - model: ollama-cloud/gpt-oss:120b
+  - model: ollama-cloud/gpt-oss:20b
+  - model: ollama-cloud/nemotron-3-nano:30b
+  - model: ollama-cloud/nemotron-3-super
+  - model: ollama-cloud/nemotron-3-ultra
+  - model: openrouter/apodex/apodex-1.1-mini:free
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -858,16 +916,14 @@ virtual_models:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
-  - model: ollama-cloud/gemma4:31b
-  - model: ollama-cloud/gpt-oss:120b
-  - model: ollama-cloud/gpt-oss:20b
-  - model: ollama-cloud/nemotron-3-nano:30b
-  - model: ollama-cloud/nemotron-3-super
-  - model: ollama-cloud/nemotron-3-ultra
 - source: aa-coding
-  description: Ranked by AA coding (12 models) + 59 from 'free'
+  description: Ranked by AA coding (16 models) + 63 from 'free'
   strategy: failover
   targets:
+  - model: gemini/gemini-3.8-flash
+  - model: gemini/gemini-3.7-flash
+  - model: gemini/gemini-3.5-flash
+  - model: gemini/gemini-3.6-flash
   - model: qwen3.8-27b
   - model: openrouter/thinkingmachines/inkling-small:free
   - model: openrouter/thinkingmachines/inkling:free
@@ -883,6 +939,7 @@ virtual_models:
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: cloudflare/@cf/openai/gpt-oss-120b
   - model: cloudflare/@cf/openai/gpt-oss-20b
+  - model: openrouter/inclusionai/ling-3.1-flash
   - model: groq/qwen/qwen3.8-27b
   - model: gemini/gemini-3-flash-preview
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
@@ -913,13 +970,22 @@ virtual_models:
   - model: gemini/antigravity-preview-09-2026
   - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-latest
   - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
+  - model: gemini/gemma-4-31b-it
   - model: groq/allam-2-7b
   - model: groq/meta-llama/llama-prompt-guard-2-22m
   - model: groq/meta-llama/llama-prompt-guard-2-86m
   - model: groq/openai/gpt-oss-safeguard-20b
+  - model: ollama-cloud/gemma4:31b
+  - model: ollama-cloud/gpt-oss:120b
+  - model: ollama-cloud/gpt-oss:20b
+  - model: ollama-cloud/nemotron-3-nano:30b
+  - model: ollama-cloud/nemotron-3-super
+  - model: ollama-cloud/nemotron-3-ultra
+  - model: openrouter/apodex/apodex-1.1-mini:free
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -933,12 +999,6 @@ virtual_models:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
-  - model: ollama-cloud/gemma4:31b
-  - model: ollama-cloud/gpt-oss:120b
-  - model: ollama-cloud/gpt-oss:20b
-  - model: ollama-cloud/nemotron-3-nano:30b
-  - model: ollama-cloud/nemotron-3-super
-  - model: ollama-cloud/nemotron-3-ultra
 - source: aa-intelligence-multimodal
   description: "Ranked by aa-intelligence \u2014 multimodal models only (4 models)"
   strategy: failover
@@ -955,7 +1015,7 @@ virtual_models:
   - model: openrouter/thinkingmachines/inkling:free
   - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
 - source: arena-webdev
-  description: Ranked by ARENA webdev (5 models) + 64 from 'free'
+  description: Ranked by ARENA webdev (5 models) + 72 from 'free'
   strategy: failover
   targets:
   - model: qwen3.8-27b
@@ -963,6 +1023,10 @@ virtual_models:
   - model: openrouter/thinkingmachines/inkling:free
   - model: openrouter/thinkingmachines/inkling-small:free
   - model: gemini/gemini-3.1-flash-lite-preview
+  - model: gemini/gemini-3.8-flash
+  - model: gemini/gemini-3.7-flash
+  - model: gemini/gemini-3.5-flash
+  - model: gemini/gemini-3.6-flash
   - model: cloudflare/@cf/qwen/qwen3.8-27b
   - model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
   - model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
@@ -971,6 +1035,7 @@ virtual_models:
   - model: openrouter/nvidia/nemotron-3.5-lightning:free
   - model: cloudflare/@cf/openai/gpt-oss-20b
   - model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+  - model: openrouter/inclusionai/ling-3.1-flash
   - model: groq/qwen/qwen3.8-27b
   - model: gemini/gemini-3-flash-preview
   - model: cloudflare/@cf/zai-org/glm-4.7-flash
@@ -1001,13 +1066,22 @@ virtual_models:
   - model: gemini/antigravity-preview-09-2026
   - model: gemini/antigravity-preview-latest
   - model: gemini/gemini-3.1-flash-lite
+  - model: gemini/gemini-flash-latest
   - model: gemini/gemini-flash-lite-latest
   - model: gemini/gemini-robotics-er-2-preview
   - model: gemini/gemma-4-26b-a4b-it
+  - model: gemini/gemma-4-31b-it
   - model: groq/allam-2-7b
   - model: groq/meta-llama/llama-prompt-guard-2-22m
   - model: groq/meta-llama/llama-prompt-guard-2-86m
   - model: groq/openai/gpt-oss-safeguard-20b
+  - model: ollama-cloud/gemma4:31b
+  - model: ollama-cloud/gpt-oss:120b
+  - model: ollama-cloud/gpt-oss:20b
+  - model: ollama-cloud/nemotron-3-nano:30b
+  - model: ollama-cloud/nemotron-3-super
+  - model: ollama-cloud/nemotron-3-ultra
+  - model: openrouter/apodex/apodex-1.1-mini:free
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -1021,12 +1095,6 @@ virtual_models:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
-  - model: ollama-cloud/gemma4:31b
-  - model: ollama-cloud/gpt-oss:120b
-  - model: ollama-cloud/gpt-oss:20b
-  - model: ollama-cloud/nemotron-3-nano:30b
-  - model: ollama-cloud/nemotron-3-super
-  - model: ollama-cloud/nemotron-3-ultra
 - source: arena-webdev-multimodal
   description: "Ranked by arena-webdev \u2014 multimodal models only (2 models)"
   strategy: failover
