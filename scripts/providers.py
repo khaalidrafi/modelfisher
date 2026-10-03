@@ -866,6 +866,32 @@ def filter_chat(provider_name: str, models: List[Dict]) -> List[Dict]:
 
 TRANSIENT = {408, 409, 425, 429, 500, 502, 503, 504}
 
+# A 429 that names a *period allowance* — "you have reached your monthly usage
+# limit" — is not a throttle a backoff can outlast. The model is free; the
+# account's quota for the month is spent, and nothing changes until it resets.
+# The status code cannot tell that apart from a per-minute rate limit, so this
+# reads the provider's own sentence, the way CF_RATE_LIMIT_INDICATORS reads
+# Cloudflare's. Getting it right matters twice: it is what lets the probe stop
+# burning retries on an answer that will not change, and what keeps the model in
+# config.yaml and in the pools instead of dropping the whole provider (a
+# provider with no working models has its entry deleted — see sync_provider).
+# Everything here says "an allowance ran out"; none of it says "this model
+# costs money" — that answer is a 402, and a 402 stays a real rejection.
+USAGE_LIMIT_INDICATORS = (
+    "monthly usage limit", "monthly limit", "monthly quota",
+    "weekly usage limit", "weekly limit",
+    "daily usage limit", "daily limit", "daily free allocation",
+    "reached your usage limit", "reached the usage limit", "usage limit reached",
+    "usage limit exceeded", "quota exceeded", "out of quota", "quota exhausted",
+    "free allocation",
+)
+
+
+def is_period_quota_exhausted(body: str) -> bool:
+    words = (body or "").lower()
+    return any(ind in words for ind in USAGE_LIMIT_INDICATORS)
+
+
 CF_RATE_LIMIT_INDICATORS = [
     "daily free allocation", "used up your daily",
     "upgrade to cloudflare's workers paid plan", "10,000 neurons",
@@ -993,6 +1019,12 @@ def _probe_openai_compat(gomodel_type: str, base_url: str, api_key: str,
                 return ProbeResult(ProbeResult.OK, r.status_code)
 
             if r.status_code in TRANSIENT:
+                if r.status_code == 429 and is_period_quota_exhausted(r.text):
+                    # Checked before the retry branch: a spent monthly quota will
+                    # not come back in the next few seconds, so a backoff would
+                    # only spend time proving what the message already said. Free,
+                    # and therefore kept — see USAGE_LIMIT_INDICATORS.
+                    return ProbeResult(ProbeResult.RATE_LIMITED_BUT_FREE, 429, r.text)
                 if attempt < max_retries:
                     wait = retry_sleep * (2 ** attempt)
                     print(f"    ⏳ HTTP {r.status_code}, retry {attempt+1}/{max_retries} in {wait:.0f}s")
@@ -1686,6 +1718,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
     # 4. Probe
     working_models: List[Dict] = []
+    quota_spent = 0                      # free models held back by a spent period quota
     brute_mm: List[Tuple[str, str]] = []   # brute-force-confirmed (only with --probe-multimodal-all)
     cache_dirty = False
     is_bruteforce = bool(getattr(args, 'probe_multimodal_all', False))
@@ -1726,6 +1759,12 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
             # Always show model name on stdout; debug info goes to stderr
             status_str = "✅"
+            if result.status == ProbeResult.RATE_LIMITED_BUT_FREE:
+                # A quota answer, not a 200. Kept in config.yaml and in the pools
+                # because the model is free — but the account cannot serve it
+                # until the period resets, so say that instead of a green tick.
+                status_str = "⏳ (free, quota spent)"
+                quota_spent += 1
             if is_mm_meta or is_mm_brute:
                 status_str += " (multimodal)"
             print(f"  {status_str} {mid}")
@@ -1755,6 +1794,9 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         save_cache(cache, args.cache_file)
 
     print(f"\n  Result: {len(working_models)} working / {len(to_probe)} probed / {cached_skipped} cached")
+    if quota_spent:
+        print(f"  ⏳ {quota_spent} of them are free but answered with a spent quota — "
+              f"declared and pooled anyway; a call routed there may fail until it resets")
 
     # Multimodal detection — metadata is the default method: read input_modalities
     # from each working model's metadata. Brute-force (--probe-multimodal-all) fills
