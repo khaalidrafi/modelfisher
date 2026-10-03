@@ -1,0 +1,167 @@
+#+TITLE: LLMFisher — what a human should review
+#+DATE: <2026-10-04 Sat>
+#+OPTIONS: toc:nil num:nil
+
+Working notes on the changes the agent made in the sessions around 2026-10-04.
+Each entry says what to look at, which commit holds it, and what the agent could
+not decide on your behalf. Read the heading first; the body is the evidence.
+
+* NEXT Settle the Hy Image campaign date                                    :gmi:
+DEADLINE: <2026-10-08 Thu>
+
+Two measured facts disagree and neither was preferred silently:
+
+  - =gmicloud.ai/hy-week=, re-read with curl on 2026-10-04, still prints the
+    /original/ window: "2026.09.25 – 2026.10.01", in the rendered hero and in the
+    page's own JSON payload.
+  - A draw answered =402 "Insufficient credits. Please add more credits to your
+    account."= — and answered the same way with =--direct= against
+    =console.gmicloud.ai=, so it is GMI billing the account, not GoModel refusing
+    the passthrough.
+
+=sync_config.py= currently carries =expires: "2026-10-08"=, because that was your
+order and you may hold a notice the page has not caught up with.
+
+*Decision to make:* re-claim the offer in the GMI console, or put the date back to
+=2026-10-01= and let the ordinary purge remove the provider from =config.yaml=,
+every VM and the probe cache.
+
+*Review:* =scripts/sync_config.py= (the =gmi-image= block comment) and
+=scripts/test_campaign.py::test_gmi_image_description_states_the_expiry_the_sync_enforces=,
+which fails if the model description and =expires= ever drift apart.
+
+Commits: =37cb413= (the date), =53e3612= (both claims on the record).
+
+* NEXT Decide how the discovery report survives a container run   :discovery:bug:
+
+The human deliverable of a =--discover= pass is =discovery_report.org= at the
+project root. =org_report_path()= in =scripts/discovery.py= builds it from the
+source file's own location, so inside =docker compose run= the path is
+=/app/discovery_report.org= — and =/app= is *baked into the image*, not mounted:
+only =config/= and =probe_cache.json= are. The pass therefore writes the report
+where =--rm= deletes it.
+
+Measured, not argued: the host copy was still dated 2026-09-29 while a pass on
+2026-10-04 printed its own path. The workaround used for that run was an explicit
+bind of the file that already exists:
+
+#+BEGIN_SRC sh
+docker compose run --rm -v "$PWD/discovery_report.org:/app/discovery_report.org" \
+  llmfisher --discover --discover-verify --discover-official
+#+END_SRC
+
+*Why the agent did not just fix this:* =docker-compose.yml= carries your own
+uncommitted edit (=LOG_LEVEL=debug=), so committing a mount change there would
+have bundled your work into the agent's commit. The other reason is the
+=probe_cache.json= trap already documented in AGENTS.md: a =-v= naming a host
+file that does not exist yet makes Docker create a root-owned /directory/, which
+then fails every write. A fix must not depend on the file pre-existing.
+
+*Options, cheapest first:* bind the whole project root at a path that is never
+=/app= and let =org_report_path()= prefer it when present; or write the Org file
+beside the JSON and revisit why root was chosen (it was: =config/= is gitignored
+machine data, and this file is a person's to-do list).
+
+* NEXT Add a keyless provider flag — four endpoints need no credential :providers:
+
+Today a provider with no API key cannot be caught at all. =sync_provider= in
+=scripts/providers.py= returns early on an empty key env
+(~line 1506, again ~1644 and ~1999: ="⚠️  <ENV> not set, skipping."=), and the
+no-working-models path then /deletes/ the provider's =config.yaml= entry — so a
+host that needs no signup is removed for having no key.
+
+All four below answered =200= to llmfisher's own chat-probe shape with *no
+Authorization header at all*, measured 2026-10-04:
+
+| Host            | base_url                                  | What answers                                                                 |
+|-----------------+-------------------------------------------+------------------------------------------------------------------------------|
+| kilo-code       | =https://api.kilo.ai/api/gateway=          | 16 of 17 free-lane ids; the lane is ids ending =:free= plus =kilo-auto/free= |
+| vlm-run         | =https://gateway.vlm.run/v1/openai=        | 3 of 24 ids, alpha, ~100 req/day per IP                                      |
+| uncloseai      | =https://hermes.ai.unturf.com/v1=          | 1 id; a reasoning model, so a small =max_tokens= returns =content: null=     |
+| llm7.io        | =https://api.llm7.io/v1=                  | keyless /per id/: =DeepSeek-V4-Flash-0731= → 200, =DeepSeek-V4.1-Flash= → 401 |
+
+*Review the design question, not just the code:* keyless hosts still need the
+normal probe to sort their list (llm7.io proves it), so the flag should skip the
+/credential/, never the /probe/. Also worth deciding whether =kilo-code= belongs
+beside OpenRouter as an aggregate-excluded provider, since its 429 wording shows
+it is fronting OpenRouter's free lane ("Daily limit reached … via Thinking
+Machines").
+
+*Ask before implementing:* which of these you actually want in the gateway.
+
+* NEXT Wire in the leads you choose from today's pass                      :leads:
+
+The pass ran on the live =TYPESAFE_API_KEY= and accepted 25 leads from 3 seed
+pages; 12 endpoints were verified as serving a model list, and
+=--discover-official= opened 36 vendor pages and read 13 — 4 vendor-confirmed,
+9 refuted by the vendor's own page, 12 unreadable by a static GET.
+
+| Provider     | Endpoint verified | Vendor page said            | Why it is interesting                                       |
+|--------------+-------------------+-----------------------------+-------------------------------------------------------------|
+| nvidianim    | yes               | unreadable                  | 132 free models listed, phone verification instead of a card |
+| llm7io      | yes               | unreadable                  | some ids callable with no key at all                         |
+| aionlabs     | yes               | *confirmed free*            | =https://aionlabs.ai/pricing= backs the claim                |
+| mistralai   | no                | *confirmed free*            | $10/month of included usage, no card                         |
+| requesty     | yes               | refuted                     | the directory claims 200 req/day, no card, no trial expiry   |
+
+Read the whole thing: [[file:discovery_report.org][discovery_report.org]]. Each lead there opens with the
+two links that pay off — where to claim the key, and which page states the offer.
+
+*Why nothing was added to the registry:* this repo's boundary is that a discovery
+run delivers a /found campaign/; signing up and writing the =PROVIDERS= entry is
+the person's job. =--discover-apply= is the opt-in that crosses that line, and it
+was not used.
+
+* DONE The 429 rule: a spent monthly quota keeps its models free      :probe:
+:PROPERTIES:
+:CATEGORY: llmfisher
+:END:
+
+What to review in =scripts/providers.py= is one decision and its two boundaries:
+
+  - =is_period_quota_exhausted()= reads the /wording/ of a 429, never the status
+    code. A body naming a period allowance ("monthly usage limit", "daily limit",
+    "quota exceeded") returns =RATE_LIMITED_BUT_FREE=, which =.is_free= already
+    counted as working — so the model stays declared, stays pooled, and is printed
+    as =⏳ (free, quota spent)= instead of a green tick.
+  - A bare =429 Too Many Requests= stays transient: retried, and a failure when the
+    retries run out. A per-minute throttle says nothing about whether a model is
+    free.
+  - A =402= stays a real rejection, and so does =insufficient credits=: a spent
+    /balance/ is not a spent /allowance/.
+
+The check short-circuits the retry loop on purpose — the =⏳ HTTP 429, retry 1/3=
+line never appears for these, and the wasted wall clock is what the check buys
+back.
+
+*Spec:* =scripts/test_sync.py::TestQuotaExhaustedIsFree= (15 tests), including the
+end-to-end claim that the provider, its own VM and the =free= VM targets all
+survive. Commit =04a0e03=; the resulting =config.yaml= is =7e70e67=.
+
+*Confirm by hand:* call =ollama-cloud/gpt-oss:20b= through the gateway when you
+want a live example. It answers 429 /from ollama/ ("you have reached your monthly
+usage limit"), which proves the request reached the provider — the difference
+between /unconfigured/ and /out of quota/.
+
+* NEXT Re-check how this repo's .env gets audited                  :secrets:trap:
+
+The standing rule is "grep key *names* only, never values". That rule is useless
+here if the name extraction is wrong, and it was: *every line of =.env= is
+=export NAME=value=*, so a =^[A-Z_][A-Za-z0-9_]*== grep matches nothing but the
+word =export=, and a key that is present reads as absent. The agent reported
+=TYPESAFE_API_KEY= as missing from =.env= on that basis, and it was also reading
+a stale skip line: the pass that printed the skip ran 02:03, =.env= was modified
+02:15 — the key was added /after/ it.
+
+Parse =^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)== for names, and for the
+present-and-length proof without exposing a secret:
+
+#+BEGIN_SRC sh
+docker compose run --rm --entrypoint python llmfisher \
+  -c 'import os; print(bool(os.getenv("TYPESAFE_API_KEY")), len(os.getenv("TYPESAFE_API_KEY") or ""))'
+#+END_SRC
+
+*To verify yourself:* =uv run llmfisher sync --list-typesafe= prints the host, the
+key variable and which build answered — today =https://api.typesafe.ai=,
+=TYPESAFE_API_KEY set=, =jev-1.13.0=. Nothing needed changing for Jev to use that
+key; it already did.
