@@ -91,7 +91,19 @@ All flags from the table below work with any of the above forms.
 
 4. **Entry with NO `"type"` key** → defaults to `type: "openai"`. `base_url` required and IS written to config.yaml. e.g. cloudflare, opencode, bai, gmi.
 
-Key env var convention: `{NAME_UPPER}_API_KEY` (e.g. `CLOUDFLARE_API_KEY`). Override via `"api_key_env"` key.
+Key env var convention: `{NAME_UPPER}_API_KEY`, with a `-` in the provider name
+becoming `_` (`ollama-cloud` → `OLLAMA_CLOUD_API_KEY`). Override via `"api_key_env"`
+key — **and only when the variable really exists**: an override naming a variable
+nobody sets does not fail loudly, it makes the provider *vanish*. `sync_provider`
+prints `⚠️ <ENV> not set, skipping.` and writes nothing, then the "no working
+models" path (providers.py, `purge_provider_references`) deletes the entry a previous
+run left in `config.yaml`, so the provider disappears from the gateway and stays
+gone. Measured: `ollama-cloud` carried `"api_key_env": "OLLAMA_API_KEY"` while `.env`
+defines `OLLAMA_CLOUD_API_KEY` (57 chars, injected into both services by
+`env_file`), and the sync's whole ollama output was that one skip line. The fix was
+to **delete the override** and let the convention name it —
+`test_campaign.py::test_ollama_cloud_asks_for_the_key_env_the_convention_gives` keeps
+that honest. Same trap on the benchmark side: `{NAME_UPPER}_API_KEY` per source.
 
 Optional keys on any entry: `"media": True` (a generator, not a chat model), `"expires": "YYYY-MM-DD"` + `"campaign": "label"` (a temporary free offer), `"free_suffix": "-free"` (the listing states its own free ids — cut by the suffix, probe nothing), `"client_only": True` (those ids answer only inside their own client) and `"aggregate_vm_excluded": True` (the gateway reaches them, but only through their own VM — never a shared pool). See below.
 

@@ -65,10 +65,15 @@ PROVIDERS = {
     # "base_url" here IS written to config.yaml.
     # ------------------------------------------------------------------ #
 
+    # No "api_key_env" here on purpose: the default is {NAME_UPPER}_API_KEY with
+    # the hyphen turned into an underscore, so this provider's variable is
+    # OLLAMA_CLOUD_API_KEY — which is the name .env actually defines. It used to
+    # declare OLLAMA_API_KEY, a variable nobody sets, and the cost was invisible:
+    # the sync printed "OLLAMA_API_KEY not set, skipping", wrote no entry, and the
+    # stale-entry purge then dropped ollama-cloud from config.yaml for good.
     "ollama-cloud": {
         "type": "ollama",
         "base_url": "https://ollama.com/v1",
-        "api_key_env": "OLLAMA_API_KEY",
     },
 
     # ------------------------------------------------------------------ #
