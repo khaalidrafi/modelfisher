@@ -62,32 +62,66 @@ then fails every write. A fix must not depend on the file pre-existing.
 beside the JSON and revisit why root was chosen (it was: =config/= is gitignored
 machine data, and this file is a person's to-do list).
 
-* NEXT Add a keyless provider flag — four endpoints need no credential :providers:
+* DONE Add a keyless provider flag — kilo is caught, three hosts still wait :providers:
 
-Today a provider with no API key cannot be caught at all. =sync_provider= in
-=scripts/providers.py= returns early on an empty key env
-(~line 1506, again ~1644 and ~1999: ="⚠️  <ENV> not set, skipping."=), and the
-no-working-models path then /deletes/ the provider's =config.yaml= entry — so a
-host that needs no signup is removed for having no key.
+/Was/: a provider with no API key could not be caught at all. =sync_provider=
+returned early on an empty key env (="⚠️  <ENV> not set, skipping."=) and the
+no-working-models path then /deleted/ the provider's =config.yaml= entry — so a
+host that needs no signup was removed for having no key.
 
-All four below answered =200= to llmfisher's own chat-probe shape with *no
-Authorization header at all*, measured 2026-10-04:
+Built 2026-10-04: =keyless: True= in the registry, =test_sync.py::TestKeylessProvider=
+(11 tests) is the spec. Review the four rules, all of them measured rather than
+inferred:
 
-| Host            | base_url                                  | What answers                                                                 |
-|-----------------+-------------------------------------------+------------------------------------------------------------------------------|
-| kilo-code       | =https://api.kilo.ai/api/gateway=          | 16 of 17 free-lane ids; the lane is ids ending =:free= plus =kilo-auto/free= |
-| vlm-run         | =https://gateway.vlm.run/v1/openai=        | 3 of 24 ids, alpha, ~100 req/day per IP                                      |
-| uncloseai      | =https://hermes.ai.unturf.com/v1=          | 1 id; a reasoning model, so a small =max_tokens= returns =content: null=     |
-| llm7.io        | =https://api.llm7.io/v1=                  | keyless /per id/: =DeepSeek-V4-Flash-0731= → 200, =DeepSeek-V4.1-Flash= → 401 |
+1. An empty credential now sends *no* =Authorization= header. ={"Authorization":
+   "Bearer "}= is a token, and a host that validates it answers 401 — that mistake is
+   what made an earlier sweep report these hosts as not-keyless.
+2. The gate is =not api_key and not prov.get("keyless")= in the three places that ask.
+   Keyless skips the /credential/, never the /probe/: llm7.io serves callable and
+   auth-required ids in one listing, so only a probe sorts them.
+3. The config block omits =api_key= instead of writing =${KILO_API_KEY}= for a
+   variable nobody sets.
+4. *The declared =type= is the rule to argue with, because the docs were wrong for
+   this use.* GoModel's native =kilo= type names =KILO_API_KEY=, so the keyless block
+   was refused at load — =configured providers skipped: credentials or base_url did
+   not resolve providers:["kilo"]=, 0 models on =/v1/models=, =400 unsupported model=.
+   The same =base_url= as =type: vllm= (one of the five types GoModel documents as
+   needing no key: vllm, ollama, SGLang, llama.cpp, llm-d) registered, listed 17
+   models, and =kilo/kilo-auto/free= answered 200. A wrong type fails *silently* —
+   the provider is just not there — so one test now pins the pairing for every keyless
+   entry. =kilo= keeps its /name/ so a later =KILO_API_KEY= opens the metered lane
+   with two edits and no code change.
 
-*Review the design question, not just the code:* keyless hosts still need the
-normal probe to sort their list (llm7.io proves it), so the flag should skip the
-/credential/, never the /probe/. Also worth deciding whether =kilo-code= belongs
-beside OpenRouter as an aggregate-excluded provider, since its 429 wording shows
-it is fronting OpenRouter's free lane ("Daily limit reached … via Thinking
-Machines").
+*Read this before using the free lane for real work*: every one of the 17 free-suffixed
+ids carries =mayTrainOnYourPrompts: True= in kilo's own =/models= listing (measured
+2026-10-04 — 17/17 free, 12 of the 384 paid ids too). The field is machine-readable
+and llmfisher ignores it today. *Possible next task:* surface it — a ⚠️ line per
+provider at sync, a =training:= stamp on the model description a client shows, or a
+pool that excludes such models the way =aggregate_vm_excluded= pools them out.
 
-*Ask before implementing:* which of these you actually want in the gateway.
+Two design questions from the original entry, both settled by the live run:
+
+- =kilo= is *not* aggregate-excluded: the gateway reaches these models, so they join
+  =free= and the family pools. That is what exposed a real bug — =kilo-auto/free= and
+  =openrouter/free= both normalize to =free=, so the family =free= "existed", and the
+  cross-provider builder took over the aggregate VM (68 targets → 3). Fixed with
+  =AGGREGATE_VM_SOURCES= reservation and a =put_in_free_vm= reclaim;
+  =TestCrossProviderNeverNamesAReservedVm= is the spec.
+- Its 429 wording ("Daily limit reached … via Thinking Machines") does show it fronting
+  OpenRouter's free lane — but a limit is upstream's, not a reason to hide the provider.
+
+Three hosts from the same sweep still await your choice — all four answered =200= with
+*no* Authorization header, measured 2026-10-04:
+
+| Host       | base_url                                  | What answers                                                                 |
+|------------+-------------------------------------------+------------------------------------------------------------------------------|
+| kilo       | =https://api.kilo.ai/api/gateway=          | *done* — 17 ids ending =free= (15 =:free= + =kilo-auto/free= + =openrouter/free=) |
+| vlm-run    | =https://gateway.vlm.run/v1/openai=        | 3 of 24 ids, alpha, ~100 req/day per IP                                      |
+| uncloseai  | =https://hermes.ai.unturf.com/v1=          | 1 id; a reasoning model, so a small =max_tokens= returns =content: null=     |
+| llm7.io    | =https://api.llm7.io/v1=                  | keyless /per id/: =DeepSeek-V4-Flash-0731= → 200, =DeepSeek-V4.1-Flash= → 401 |
+
+*Ask before implementing:* which of these you actually want in the gateway — the flag
+now exists, so each is a registry entry and nothing more.
 
 * NEXT Wire in the leads you choose from today's pass                      :leads:
 

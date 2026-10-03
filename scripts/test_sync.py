@@ -389,7 +389,7 @@ class TestKeylessProvider:
     llm7.io proves a keyless host still mixes callable and auth-required ids in one
     listing, so the probe is what sorts them."""
 
-    KILO = {"type": "kilo", "base_url": "https://api.kilo.ai/api/gateway",
+    KILO = {"type": "vllm", "base_url": "https://api.kilo.ai/api/gateway",
             "free_suffix": "free", "keyless": True}
 
     def _listing(self):
@@ -436,8 +436,8 @@ class TestKeylessProvider:
         """Absent, not empty. `Bearer ` is a token, and a host that validates it
         answers 401 — which is how a keyless endpoint gets mis-filed as paid."""
         from providers import _headers
-        assert "Authorization" not in _headers("kilo", "")
-        assert _headers("kilo", "") == {"Content-Type": "application/json"}
+        assert "Authorization" not in _headers("vllm", "")
+        assert _headers("vllm", "") == {"Content-Type": "application/json"}
 
     def test_an_empty_credential_sends_no_goog_header_either(self):
         from providers import _headers
@@ -460,7 +460,7 @@ class TestKeylessProvider:
 
         import providers as p
         with patch.object(p.requests, "post", fake_post):
-            res = _probe_openai_compat("kilo", "https://api.kilo.ai/api/gateway", "",
+            res = _probe_openai_compat("vllm", "https://api.kilo.ai/api/gateway", "",
                                        "qwen/qwen3.8-27b:free", 5, 0, 0)
         assert res.status == p.ProbeResult.OK
         assert "Authorization" not in seen["headers"]
@@ -471,19 +471,34 @@ class TestKeylessProvider:
         from providers import resolve_provider
         prov = resolve_provider("kilo", self.KILO, {})
         assert prov["keyless"] is True
-        assert prov["gomodel_type"] == "kilo"
+        assert prov["gomodel_type"] == "vllm"
         assert prov["write_url"] is True
-        # GoModel's documented default for its native kilo type — declared as data
-        # so the entry cannot drift from the gateway's own routing.
         assert prov["probe_url"] == "https://api.kilo.ai/api/gateway"
         assert prov["key_env"] == "KILO_API_KEY"
+
+    def test_the_declared_type_is_one_gomodel_registers_without_a_credential(self):
+        """The type is not cosmetics: GoModel drops a provider whose credentials do
+        not resolve, and a keyless entry has none. Measured 2026-10-04 — declaring
+        kilo's *native* type `kilo` produced
+        `configured providers skipped: credentials or base_url did not resolve
+        providers:["kilo"]`, 0 models on `/v1/models` and `400 unsupported model`,
+        while the same base_url declared as `vllm` registered and answered 200.
+        GoModel documents vllm, ollama, SGLang, llama.cpp and llm-d as needing no
+        API key; a `kilo`-typed block only opens when `KILO_API_KEY` is set."""
+        from sync_config import PROVIDERS
+        keyless_types = {"vllm", "ollama", "sglang", "llama.cpp", "llm-d"}
+        for name, entry in PROVIDERS.items():
+            if isinstance(entry, dict) and entry.get("keyless"):
+                assert entry.get("type") in keyless_types, (
+                    f"{name} is keyless but typed {entry.get('type')!r} — the "
+                    "gateway will skip it")
 
     def test_the_registry_declares_kilo_keyless_and_free_by_suffix(self):
         from sync_config import PROVIDERS
         entry = PROVIDERS["kilo"]
         assert entry["keyless"] is True
         assert entry["free_suffix"] == "free"
-        assert entry["type"] == "kilo"
+        assert entry["type"] == "vllm"
         assert entry["base_url"] == "https://api.kilo.ai/api/gateway"
         assert "api_key_env" not in entry, "the convention already names it KILO_API_KEY"
 
@@ -506,7 +521,7 @@ class TestKeylessProvider:
         (_, working, _, _), config = self._run(monkeypatch, tmp_path, dict(self.KILO))
         entry = config["providers"]["kilo"]
         assert "api_key" not in entry
-        assert entry["type"] == "kilo"
+        assert entry["type"] == "vllm"
         assert entry["base_url"] == "https://api.kilo.ai/api/gateway"
 
     def test_its_models_reach_the_free_pool_and_its_own_vm(self, monkeypatch, tmp_path):
@@ -545,7 +560,7 @@ class TestNoProbeSuffixCutsGenerators:
     OpenRouter is the one provider this could not bite: its generator test is a
     price check (`openrouter_image_is_free`), not a suffix."""
 
-    ENTRY = {"type": "kilo", "base_url": "https://api.kilo.ai/api/gateway",
+    ENTRY = {"type": "vllm", "base_url": "https://api.kilo.ai/api/gateway",
              "free_suffix": "free", "keyless": True}
 
     LISTING = [
@@ -622,7 +637,7 @@ class TestCrossProviderNeverNamesAReservedVm:
             "providers": {
                 "openrouter": {"type": "openai", "models": [
                     {"id": "openrouter/free"}, {"id": "qwen/qwen3.8-27b:free"}]},
-                "kilo": {"type": "kilo", "models": [
+                "kilo": {"type": "vllm", "models": [
                     {"id": "kilo-auto/free"}, {"id": "qwen/qwen3.8-27b:free"}]},
             },
             "virtual_models": [

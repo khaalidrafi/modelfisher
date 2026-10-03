@@ -80,10 +80,8 @@ PROVIDERS = {
         "base_url": "https://ollama.com/v1",
     },
 
-    # Kilo Code's gateway (kilo.ai), GoModel's native `kilo` type. Named `kilo`,
-    # not `kilo-code`, so it matches the gateway's own documented provider and
-    # key variable (KILO_API_KEY) — declare that key later and the metered lane
-    # opens with no other edit.
+    # Kilo Code's gateway (kilo.ai), named `kilo` so its key variable is the
+    # gateway's own KILO_API_KEY.
     #
     # The free lane needs no credential at all: kilo.ai states it ("The gateway
     # allows unauthenticated access for free models only … 200 requests per hour
@@ -92,12 +90,25 @@ PROVIDERS = {
     # same requests with `Authorization: Bearer <bogus>` answer 401. Hence
     # "keyless": the credential is skipped, the probe still sorts the listing.
     #
+    # "type" is vllm, NOT the gateway's native kilo — and that is a measured
+    # constraint, not a preference. GoModel resolves a `kilo` provider from
+    # KILO_API_KEY, so a keyless block is refused at load with one log line:
+    #   configured providers skipped: credentials or base_url did not resolve
+    #   providers: ["kilo"]        →  /v1/models listed 0 kilo models
+    # Its documented keyless types (vllm, ollama, SGLang, llama.cpp, llm-d —
+    # "no API key needed") register from config.yaml with no credential: the same
+    # block as type vllm gave `provider registered name=kilo type=vllm`, 17 models
+    # on /v1/models, and `kilo/kilo-auto/free` → 200 "OK" through the gateway.
+    # vllm is the generic OpenAI-compatible keyless type, and kilo's gateway is
+    # exactly that. To use the metered lane instead: set KILO_API_KEY, drop
+    # "keyless" and put "type": "kilo" back.
+    #
     # "free_suffix" is "free", not ":free": the two auto-routing ids
     # (kilo-auto/free, openrouter/free) are free but carry no colon, and the
     # filter is an endswith test — measured on the live listing, 17 ids end in
     # "free", 15 of those in ":free".
     "kilo": {
-        "type": "kilo",
+        "type": "vllm",
         "base_url": "https://api.kilo.ai/api/gateway",
         "free_suffix": "free",
         "keyless": True,
