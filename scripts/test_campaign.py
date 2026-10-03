@@ -342,6 +342,14 @@ def test_gmi_image_campaign_is_configured():
     assert entry["expires"]
 
 
+def test_gmi_image_description_states_the_expiry_the_sync_enforces():
+    """The description is what a dashboard and every client show; "expires" is
+    what resolve_all_providers() acts on. When GMI extended the week by 7 days
+    only one of the two was obvious to edit, so this pins them together."""
+    entry = PROVIDERS["gmi-image"]
+    assert entry["expires"] in entry["models"][0]["description"]
+
+
 def test_a_hyphenated_provider_name_gets_an_underscored_key_env():
     """The convention, in one assertion: "ollama-cloud" → OLLAMA_CLOUD_API_KEY."""
     from providers import _key_env

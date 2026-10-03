@@ -147,7 +147,11 @@ PROVIDERS = {
         "api_key_env": "GMI_API_KEY",
         "media": True,
         "campaign": "Hy Image week (https://gmicloud.ai/hy-week)",
-        "expires": "2026-10-01",
+        # GMI extended the week by 7 days. Their page still printed
+        # 2026.09.25–2026.10.01 when it was re-read on 2026-10-04, so this date
+        # came from the user's notice, not from the page — delete the entry (or
+        # set the day back) if the console starts answering 402 for a draw.
+        "expires": "2026-10-08",
         # Hardcoded: GMI's /v1/models listing is chat-only and never shows the
         # media catalogue, so there is nothing to fetch here.
         "models": [
@@ -155,7 +159,7 @@ PROVIDERS = {
                 "id": "hy-image-v3.5-preview",
                 "description": "Tencent Hunyuan Hy-Image 3.5 preview: text-to-image "
                                "plus up to 5 reference images, 1K-2K output (4K by "
-                               "size). Free on GMI Cloud until 2026-10-01, per-image "
+                               "size). Free on GMI Cloud until 2026-10-08, per-image "
                                "pricing after that. Generation is synchronous "
                                "(10-60s); passthrough-only, not a chat model.",
                 # GoModel's config metadata layer (strongest after pricing
