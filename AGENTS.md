@@ -140,10 +140,16 @@ provider's own JSON.
 
 That campaign was extended by a week — `gmicloud.ai/hy-week` still printed
 `2026.09.25 – 2026.10.01` when it was re-read on 2026-10-04, and the user's notice
-put `"expires"` to `2026-10-08`. So if a draw starts answering `402`, the page was
-right and the entry goes back (or away). The model `description` repeats the day,
-because that is what a client shows; `test_gmi_image_description_states_the_expiry_the_sync_enforces`
-fails if the two drift apart.
+put `"expires"` to `2026-10-08`. **Both claims are on the record because neither
+was silently preferred**: a draw on 2026-10-04 answered `402 "Insufficient credits.
+Please add more credits to your account."` through the gateway *and* with
+`--direct` against `console.gmicloud.ai` — so GMI is billing this account, not
+GoModel refusing the passthrough. If the console's offer is re-claimed the date
+below pays off; if the 402 stands, the page was right and the entry should go back
+to `2026-10-01` (the purge then removes it from config.yaml, every VM and the
+cache). The model `description` repeats the day, because that is what a client
+shows; `test_gmi_image_description_states_the_expiry_the_sync_enforces` fails if
+the two drift apart.
 
 **`images.py`** is the user-facing half: `uv run llmfisher image "prompt"`
 (lists live media providers with `--list`, reads everything out of
