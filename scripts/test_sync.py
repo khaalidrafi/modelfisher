@@ -235,6 +235,136 @@ class TestProbeResult:
 
 
 # --------------------------------------------------------------------------- #
+# Free but quota-exhausted (the 429 that is not a throttle)
+# --------------------------------------------------------------------------- #
+
+class TestQuotaExhaustedIsFree:
+    """A model that answers 429 "you have reached your monthly usage limit" is
+    FREE — the account's allowance for the period is spent. Before this rule the
+    probe treated every 429 as transient, backed off over it, and reported it as
+    a failure, so a provider whose models were all exhausted had its whole
+    config.yaml entry deleted (nothing worked ⇒ purge). The user's wording for
+    what is wanted: "Even if I reach monthly limits, config should include free
+    models." A 402 is the opposite answer — "not included in your free usage" —
+    and stays a rejection."""
+
+    MONTHLY = ('{"error":{"message":"you (khalidrafi) have reached your monthly '
+               'usage limit. Upgrade to ollama pro to continue."}}')
+    NOT_FREE = ('{"error":{"message":"this model is not included in your free '
+                'usage. Upgrade to continue."}}')
+    THROTTLE = '{"error":{"message":"Too Many Requests"}}'
+
+    def _resp(self, status, text):
+        return MagicMock(status_code=status, text=text)
+
+    def _post(self, monkeypatch, *responses):
+        """providers.requests.post → the canned replies, one per call (the last
+        one repeats), and returns the list the fake fills in."""
+        import providers as p
+        calls = []
+
+        def fake_post(url, **kwargs):
+            calls.append(url)
+            return responses[min(len(calls) - 1, len(responses) - 1)]
+
+        monkeypatch.setattr(p.requests, "post", fake_post)
+        return calls
+
+    def _probe(self, monkeypatch, resp, retries=3):
+        import providers as p
+        calls = self._post(monkeypatch, resp)
+        result = p._probe_openai_compat("ollama", "https://ollama.com/v1", "k",
+                                        "gpt-oss:20b", timeout=5,
+                                        max_retries=retries, retry_sleep=0)
+        return result, calls
+
+    def test_a_monthly_limit_429_is_free(self, monkeypatch):
+        result, _ = self._probe(monkeypatch, self._resp(429, self.MONTHLY))
+        assert result.status == ProbeResult.RATE_LIMITED_BUT_FREE
+        assert result.is_free is True
+        assert result.http_code == 429
+
+    def test_a_spent_quota_costs_no_retries(self, monkeypatch):
+        """The message says the month is over. Backing off three times cannot
+        change that, so the whole retry loop is wasted wall clock."""
+        _, calls = self._probe(monkeypatch, self._resp(429, self.MONTHLY))
+        assert len(calls) == 1
+
+    def test_a_bare_429_is_still_a_throttle_and_is_retried(self, monkeypatch):
+        """No period allowance named in the body ⇒ the old behaviour stands:
+        rate-limited per minute, worth another attempt, and a failure once the
+        retries run out (it is not evidence the model is free)."""
+        result, calls = self._probe(monkeypatch, self._resp(429, self.THROTTLE),
+                                    retries=2)
+        assert result.status == ProbeResult.FAILED
+        assert result.is_free is False
+        assert len(calls) == 3
+
+    def test_a_402_payment_refusal_is_not_free(self, monkeypatch):
+        result, calls = self._probe(monkeypatch, self._resp(402, self.NOT_FREE))
+        assert result.is_free is False
+        assert result.status != ProbeResult.RATE_LIMITED_BUT_FREE
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("body", [
+        "you have reached your monthly usage limit",
+        "Weekly limit reached for this model",
+        "daily limit exceeded",
+        "Free quota exhausted; resets on the 1st",
+        "you are out of quota for today",
+    ])
+    def test_wordings_that_name_a_period_allowance(self, body):
+        from providers import is_period_quota_exhausted
+        assert is_period_quota_exhausted(body) is True
+
+    @pytest.mark.parametrize("body", [
+        "this model is not included in your free usage",
+        "Too Many Requests",
+        "insufficient credits",          # a paid balance, not a free allowance
+        "invalid API key",
+        "",
+    ])
+    def test_wordings_that_do_not(self, body):
+        from providers import is_period_quota_exhausted
+        assert is_period_quota_exhausted(body) is False
+
+    def test_a_quota_spent_provider_stays_in_config(self, monkeypatch, tmp_path):
+        """The end-to-end claim: every model answers the monthly-limit 429, and
+        the provider is still written — its entry, its own VM, and the free VM."""
+        import argparse
+        import providers as p
+        from providers import ProbeResult as PR
+
+        models = [{"id": "gpt-oss:20b", "description": ""},
+                  {"id": "gemma4:31b", "description": ""}]
+        monkeypatch.setattr(p, "fetch_models", lambda *a, **k: models)
+        monkeypatch.setattr(p, "get_hardcoded_models", lambda n: None)
+        monkeypatch.setattr(p, "probe_model",
+                            lambda *a, **k: PR(PR.RATE_LIMITED_BUT_FREE, 429,
+                                               self.MONTHLY))
+        monkeypatch.setenv("OLLAMA_CLOUD_API_KEY", "k")
+        args = argparse.Namespace(
+            dry_run=False, api_key=None, timeout=5, retries=0, retry_sleep=0,
+            delay=0, cache_ttl=0, ignore_cache=False, cache_file=tmp_path / "c.json")
+        prov = {"gomodel_type": "ollama", "is_builtin": False,
+                "probe_url": "https://ollama.com/v1", "write_url": True,
+                "key_env": "OLLAMA_CLOUD_API_KEY"}
+        config = {"providers": {}, "virtual_models": []}
+
+        tested, working, cached, _ = p.sync_provider(
+            "ollama-cloud", prov, config, {"entries": {}}, args)
+
+        assert (tested, working, cached) == (2, 2, 0)
+        assert [m["id"] for m in config["providers"]["ollama-cloud"]["models"]] == \
+            ["gpt-oss:20b", "gemma4:31b"]
+        vms = {vm["source"]: vm for vm in config["virtual_models"]}
+        assert vms["ollama-cloud"]["targets"] == [
+            {"model": "ollama-cloud/gpt-oss:20b"}, {"model": "ollama-cloud/gemma4:31b"}]
+        assert {"model": "ollama-cloud/gemma4:31b"} in vms["free"]["targets"]
+
+
+
+# --------------------------------------------------------------------------- #
 # VM helpers
 # --------------------------------------------------------------------------- #
 

@@ -138,6 +138,13 @@ verbatim, and GMI wraps the model's own arguments in a `payload` object.
 Passthrough is beta: no failover, guardrails or caching, and the reply is the
 provider's own JSON.
 
+That campaign was extended by a week — `gmicloud.ai/hy-week` still printed
+`2026.09.25 – 2026.10.01` when it was re-read on 2026-10-04, and the user's notice
+put `"expires"` to `2026-10-08`. So if a draw starts answering `402`, the page was
+right and the entry goes back (or away). The model `description` repeats the day,
+because that is what a client shows; `test_gmi_image_description_states_the_expiry_the_sync_enforces`
+fails if the two drift apart.
+
 **`images.py`** is the user-facing half: `uv run llmfisher image "prompt"`
 (lists live media providers with `--list`, reads everything out of
 `sync_config.py`, defaults to the gateway and supports `--direct` to skip it).
@@ -512,9 +519,51 @@ Both flags can be combined: metadata filters first, then brute-force fills in an
 ## Error handling
 
 - `_extract_message(data)` — extracts human-readable message from API errors. Checks if string → return as-is. Else checks `error.message`, `errors[0].message`, `message`. NEVER dumps full error object.
-- Transient codes `{408, 409, 425, 429, 500, 502, 503, 504}` → retry with exponential backoff.
+- Transient codes `{408, 409, 425, 429, 500, 502, 503, 504}` → retry with exponential backoff. **One 429 is not**: a body naming a *period allowance* (`is_period_quota_exhausted()` / `USAGE_LIMIT_INDICATORS` — "you have reached your monthly usage limit", weekly/daily limits, "quota exceeded", "free allocation") returns `RATE_LIMITED_BUT_FREE` immediately, because backing off cannot un-spend a month. See "Free but quota-exhausted".
 - Permanent 4xx → cache failure, skip next run. Cache stored in `probe_cache.json` under `entries.<provider>.<model>`.
 - `fetch_models` is wrapped in a retry loop in the provider sync loop (`providers.py`) to handle transient network/HTTP errors during the model listing phase.
+
+## Free but quota-exhausted: a spent monthly limit keeps the model (`providers.py`)
+
+**"Not answering right now" is not "not free"**, and conflating them deleted whole
+providers: `sync_provider` drops a provider's `config.yaml` entry (and purges its VM
+targets) when *nothing* worked, so an account that had simply spent its monthly quota
+came back with no provider at all. The user's rule: **"Even if I reach monthly limits,
+config should include free models."**
+
+One predicate decides it — `is_period_quota_exhausted()` on the 429 body, in
+`_probe_openai_compat` — and it returns `RATE_LIMITED_BUT_FREE`, which `.is_free`
+already counts as working (the same status the Gemini 400-quirk and Cloudflare
+rate-limit branches have always returned). So the model is: **declared** in
+`providers.<name>.models`, **pooled** in `free` and in `<provider>`, **written** into
+every client's model list, and printed as `⏳ (free, quota spent)` with a provider-line
+count instead of a green tick.
+
+- **The wording is the evidence, never the status code.** A bare `429 Too Many Requests` stays transient: retried, and a failure when the retries run out — a per-minute throttle says nothing about whether the model is free.
+- **A 402 stays a real rejection** ("this model is not included in your free usage"). So does `insufficient credits`: a spent *balance* is not a spent *allowance*.
+- **The match short-circuits the retry loop on purpose** — the print line `⏳ HTTP 429, retry 1/3` never appears for these, and that wasted wall clock is what the check buys back.
+- Cloudflare's `CF_RATE_LIMIT_INDICATORS` and Gemini's `429 + RESOURCE_EXHAUSTED → PAID` are the same approach with vendor-specific answers; Gemini's answer is Google's semantics for its own quota API, and is deliberately not generalised to OpenAI-compatible hosts.
+
+Measured live (canonical `docker compose build` + `run --providers ollama-cloud
+--start-over`) on the account that prompted this — 17 caught models, 11 of them 402,
+6 of them 429:
+
+```
+  Probing 6 models...
+  ⏳ (free, quota spent) gemma4:31b        … ×6
+  Result: 6 working / 6 probed / 11 cached
+  ⏳ 6 of them are free but answered with a spent quota — declared and pooled anyway
+  ✅ ollama-cloud       tested=6    working=6    cached_skip=11
+  📊 ollama-cloud: 6 targets        (and free: 68 targets)
+```
+
+then, straight at the gateway, to prove the difference between *unconfigured* and
+*out of quota*: `ollama-cloud/gpt-oss:20b` answers **429 from ollama** ("you
+(khalidrafi) have reached your monthly usage limit, upgrade for higher limits"), not
+GoModel's allowlist refusal — so the model reached the provider, and it will work the
+day the month resets. `scripts/test_sync.py::TestQuotaExhaustedIsFree` (15 tests) is
+the spec, including the two-fingerprints-tables tests and the end-to-end
+provider-stays-in-config claim.
 
 ## CLI flags (`sync.py`)
 
