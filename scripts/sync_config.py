@@ -147,10 +147,19 @@ PROVIDERS = {
         "api_key_env": "GMI_API_KEY",
         "media": True,
         "campaign": "Hy Image week (https://gmicloud.ai/hy-week)",
-        # GMI extended the week by 7 days. Their page still printed
-        # 2026.09.25–2026.10.01 when it was re-read on 2026-10-04, so this date
-        # came from the user's notice, not from the page — delete the entry (or
-        # set the day back) if the console starts answering 402 for a draw.
+        # GMI extended the week by 7 days. Two facts disagree, and both are
+        # measured, so they are written down rather than re-decided:
+        #   - gmicloud.ai/hy-week, re-read 2026-10-04, still prints the ORIGINAL
+        #     window: "2026.09.25 – 2026.10.01" (in the rendered hero *and* in
+        #     the page's own JSON payload).
+        #   - a draw on 2026-10-04 answers 402 "Insufficient credits. Please add
+        #     more credits to your account." — and answers it the SAME way with
+        #     --direct, straight to console.gmicloud.ai, so it is GMI billing this
+        #     account, not GoModel's passthrough.
+        # The date below is the user's notice of the extension, kept as ordered:
+        # if the console re-claims the offer the draw starts working before the
+        # day. If it stays 402, the page was right — set this back to
+        # 2026-10-01 (or delete the entry) and the purge takes it out everywhere.
         "expires": "2026-10-08",
         # Hardcoded: GMI's /v1/models listing is chat-only and never shows the
         # media catalogue, so there is nothing to fetch here.
