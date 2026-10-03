@@ -342,14 +342,47 @@ def test_gmi_image_campaign_is_configured():
     assert entry["expires"]
 
 
+def test_a_hyphenated_provider_name_gets_an_underscored_key_env():
+    """The convention, in one assertion: "ollama-cloud" → OLLAMA_CLOUD_API_KEY."""
+    from providers import _key_env
+    assert _key_env("ollama-cloud", None) == "OLLAMA_CLOUD_API_KEY"
+    assert _key_env("ollama-cloud", "SOMETHING_ELSE") == "SOMETHING_ELSE"
+
+
+def test_ollama_cloud_asks_for_the_key_env_the_convention_gives():
+    """An `api_key_env` naming a variable nobody sets is not a cosmetic slip:
+    sync_provider prints "… not set, skipping" and writes nothing, and the
+    no-working-models path then purges the provider's existing entry out of
+    config.yaml — so the provider disappears from the gateway and stays gone.
+    Measured live: ollama-cloud was declared with OLLAMA_API_KEY while .env
+    defines OLLAMA_CLOUD_API_KEY, and its block vanished from config.yaml."""
+    from providers import resolve_provider
+    entry = PROVIDERS["ollama-cloud"]
+    assert "api_key_env" not in entry, \
+        "let the {NAME_UPPER}_API_KEY convention name this one"
+    resolved = resolve_provider("ollama-cloud", entry, {})
+    assert resolved["key_env"] == "OLLAMA_CLOUD_API_KEY"
+    assert resolved["gomodel_type"] == "ollama"
+
+
 def test_gmi_image_resolves_only_while_the_campaign_runs(monkeypatch):
+    """Both dates are written relative to today, because a test that asserts
+    *today* sits inside the vendor's free week is a time bomb: GMI's Hy-Image
+    week ended 2026-10-01, and this test started failing by itself afterwards."""
     real = dict(PROVIDERS)
-    monkeypatch.setattr("providers.PROVIDERS", real)
+    assert "gmi-image" in real
+
+    def expiring(iso):
+        return {k: (dict(v, expires=iso) if isinstance(v, dict) else v)
+                for k, v in real.items()}
+
+    today = dt.datetime.now(dt.timezone.utc).date()
+    monkeypatch.setattr("providers.PROVIDERS",
+                        expiring((today + dt.timedelta(days=1)).isoformat()))
     assert "gmi-image" in resolve_all_providers()
 
-    expired = {k: (dict(v, expires="2000-01-01") if isinstance(v, dict) else v)
-               for k, v in real.items()}
-    monkeypatch.setattr("providers.PROVIDERS", expired)
+    monkeypatch.setattr("providers.PROVIDERS",
+                        expiring((today - dt.timedelta(days=1)).isoformat()))
     assert "gmi-image" not in resolve_all_providers()
 
 
