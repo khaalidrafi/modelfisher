@@ -105,7 +105,49 @@ to **delete the override** and let the convention name it —
 `test_campaign.py::test_ollama_cloud_asks_for_the_key_env_the_convention_gives` keeps
 that honest. Same trap on the benchmark side: `{NAME_UPPER}_API_KEY` per source.
 
-Optional keys on any entry: `"media": True` (a generator, not a chat model), `"expires": "YYYY-MM-DD"` + `"campaign": "label"` (a temporary free offer), `"free_suffix": "-free"` (the listing states its own free ids — cut by the suffix, probe nothing), `"client_only": True` (those ids answer only inside their own client) and `"aggregate_vm_excluded": True` (the gateway reaches them, but only through their own VM — never a shared pool). See below.
+**A host that needs no credential at all is the other half of that rule, and it is a
+feature, not an accident**: `"keyless": True`. Some free endpoints answer with *no*
+key — kilo.ai states it ("The gateway allows unauthenticated access for free models
+only. Anonymous requests are identified by IP address and are subject to rate
+limiting (200 requests per hour per IP)"), and measured 2026-10-04 the same held for
+vlm.run, uncloseai and llm7.io. Before the flag such a provider was **deleted for
+having no key**: the skip line wrote nothing, and the no-working-models purge then
+dropped the entry. Four rules hold it together (`test_sync.py::TestKeylessProvider`):
+
+- `_headers()` sends **no auth header** for an empty key. `{"Authorization":
+  "Bearer "}` is not "no credential" — it is a token, and a host that validates it
+  answers 401. This exact mistake made an earlier sweep report these hosts as
+  *not* keyless, so "absent, not empty" is a test, not a comment.
+- The gate is `not api_key and not prov.get("keyless")` in the three places that
+  ask (no-probe, probed, `bulk_retry_http0`). Keyless skips the *credential*, never
+  the *probe*: llm7.io serves callable and auth-required ids in one listing, so
+  only a probe sorts them.
+- The config block **omits `api_key`** (`_api_key_field(prov)`, used by all four
+  entry builders) instead of writing `${KILO_API_KEY}` for a variable nobody sets —
+  the same empty-token mistake one layer up. `key_env` is still resolved by
+  convention, so declaring the key later opens the metered lane with no code edit.
+
+**The declared `type` is a gate, not a label, and the gateway decided it — not the
+docs.** GoModel names `KILO_API_KEY` for its native `kilo` type, so a keyless block of
+that type is refused at load. Measured 2026-10-04: `providers:["kilo"]` came back as
+`configured providers skipped: credentials or base_url did not resolve`, `/v1/models`
+listed **0** kilo models, and a call answered `400 unsupported model`. The *same*
+`base_url` declared as `vllm` — one of the five types GoModel documents as needing no
+API key (vLLM, ollama, SGLang, llama.cpp, llm-d) — registered
+(`provider registered name=kilo type=vllm`), listed 17 models, and
+`kilo/kilo-auto/free` answered **200**. So `kilo` keeps its **name** (the gateway's own
+provider id, so the `KILO_API_KEY` convention matches and declaring a key later opens
+the metered lane with one edit: drop `"keyless"`, put `"type": "kilo"` back) while its
+**type** is a keyless one. `test_the_declared_type_is_one_gomodel_registers_without_a_credential`
+pins that pairing for every keyless entry, because a wrong type fails silently — the
+provider is simply not there.
+
+Its `"free_suffix": "free"` is deliberately not `":free"`: measured on the live listing,
+401 ids, 17 end in `free` and only 15 in `:free` — the two auto routers
+(`kilo-auto/free`, `openrouter/free`) are free but carry no colon, and the filter is
+an `endswith` test.
+
+Optional keys on any entry: `"media": True` (a generator, not a chat model), `"keyless": True` (needs no credential — the key env is still named, just never required), `"expires": "YYYY-MM-DD"` + `"campaign": "label"` (a temporary free offer), `"free_suffix": "-free"` (the listing states its own free ids — cut by the suffix, probe nothing — **and the cut applies to the generator half too**, see below), `"client_only": True` (those ids answer only inside their own client) and `"aggregate_vm_excluded": True` (the gateway reaches them, but only through their own VM — never a shared pool). See below.
 
 ## Temporary campaigns and media providers (`providers.py`)
 
@@ -168,7 +210,14 @@ is a fact about an *offer* that no listing response can be inferred from:
 
 - **`"free_suffix": "-free"`** — the provider states which of its own ids are
   free, so `get_no_probe_filter()` cuts the listing by that suffix and
-  `is_no_probe()` skips the model-by-model probe entirely. `tokenharbor` uses `":free"`.
+  `is_no_probe()` skips the model-by-model probe entirely. `tokenharbor` uses `":free"`,
+  `kilo` uses `"free"`. **The suffix is a statement about PRICE, not modality, so it
+  cuts the generator half of `split_models()` too** — the first kilo sync proved what
+  happens otherwise: the cut was applied only to `chat_models`, so all 11 of kilo's
+  *paid* generators (`google/gemini-3-pro-image`, `openai/gpt-5-image`, even the
+  router `openrouter/auto`) were declared with `modes: [image_generation]` and pooled
+  as if free, i.e. offered for a draw that bills. OpenRouter could never hit this: its
+  generator test is a price check (`openrouter_image_is_free`), not a suffix.
 - **`"client_only": True`** — the caught ids answer **only inside their own
   client**. A client-only provider gets: its `providers.<name>` block in
   `config.yaml` (allowlist mode still checks the `model` field of a chat body),
@@ -510,7 +559,7 @@ Both flags can be combined: metadata filters first, then brute-force fills in an
 
 - **`free`** — global VM aggregating all free chat models from all providers.
 - **`<provider>`** — per-provider VM (e.g. `gemini`, `groq`). NO `-free` suffix.
-- **Cross-provider VMs** — marked with `[cross-provider]` in description. Built by normalizing model IDs (strip provider prefix, `:free`/`-free` suffixes, keep alphanumeric). Models present in ≥2 providers get a cross-provider VM.
+- **Cross-provider VMs** — marked with `[cross-provider]` in description. Built by normalizing model IDs (strip provider prefix, `:free`/`-free` suffixes, keep alphanumeric). Models present in ≥2 providers get a cross-provider VM. **A normalized family name can collide with a VM another builder owns, so `AGGREGATE_VM_SOURCES` (`free`, `multimodal`, `openrouter-stealth`) plus the declared provider names are never family pools** — and the marker sweep cannot delete them, so a `--cross-only` run on a config the old builder already damaged does not vanish the pool. Measured 2026-10-04: `kilo-auto/free` and `openrouter/free` both normalize to `free`, so two providers made the family `free`, and it *took over* the aggregate VM — 68 free chat targets replaced by 3 router targets, `[cross-provider]` stamped on the description, every client pointed at `free` left with three models. `put_in_free_vm()` (the one writer of `free`) reclaims the description, so the damage heals on the next provider sync.
 - **Benchmark VMs** — e.g. `aa-intelligence`, `aa-coding`. Strategy: `failover`.
 - **Image pools** — every pool above has an `<name>-image` sibling holding that pool's providers' generators (`free-image`, `gemini-image`, `multimodal-image`, `aa-coding-image`, and the family pools `gemini-3-pro-image-image`). A generator may **only** be named in a pool whose name ends in `-image`; strategy is always `round_robin`, because the images endpoint has no failover. See "Image-generation models".
 
