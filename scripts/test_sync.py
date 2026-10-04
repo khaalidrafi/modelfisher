@@ -1876,6 +1876,114 @@ class TestOpencodeGatewayRouted:
 
 
 # --------------------------------------------------------------------------- #
+# Per-client scope: which agent configs may name a provider's models
+# --------------------------------------------------------------------------- #
+
+class TestClientAgentScope:
+    """An `aggregate_vm_excluded` provider is isolated from the *pools*, but every
+    client used to be handed its models anyway: `is_client_excluded()` asks "may any
+    chat client call this?" and OpenCode Zen answers yes, because the gateway really
+    does reach `opencode/*` — six of the seven caught ids with a 403 ("OpenCode's
+    free tier can only be used from within OpenCode"). Measured on the real files:
+    goose's gomodel.json and qoder's settings.json each named 9 `opencode` entries
+    (7 models + the VM + a router id) that fail on the first call in a client that
+    is not OpenCode.
+
+    So the pools and the clients are two questions, and the second one needs to know
+    *which* client asks. `"client_agents": ["opencode"]` in sync_config.py is that
+    answer, and it fails closed: a list builder that names no client gets a
+    restricted provider's models dropped, never offered to everything."""
+
+    CONFIG = {
+        "providers": {
+            "groq": {"models": [{"id": "llama-3.1-8b"}]},
+            "opencode": {"models": [{"id": "mimo-v2.5-free"},
+                                    {"id": "space-bunny-free"}]},
+        },
+        "virtual_models": [
+            {"source": "free", "targets": [{"model": "groq/llama-3.1-8b"}]},
+            {"source": "opencode", "targets": [{"model": "opencode/mimo-v2.5-free"}]},
+        ],
+    }
+
+    def _names_opencode(self, names) -> bool:
+        return any(str(n).split("/")[0] == "opencode" for n in names)
+
+    # --- the predicate ----------------------------------------------------- #
+
+    def test_an_unrestricted_provider_is_offered_to_every_client(self):
+        from providers import client_may_offer
+        assert client_may_offer("groq", "goose") is True
+        assert client_may_offer("groq", "qoder") is True
+        assert client_may_offer("groq", None) is True
+
+    def test_a_scoped_provider_is_offered_only_to_the_clients_named(self):
+        from providers import client_may_offer
+        assert client_may_offer("opencode", "opencode") is True
+        assert client_may_offer("opencode", "goose") is False
+        assert client_may_offer("opencode", "qoder") is False
+
+    def test_no_client_named_means_a_scoped_provider_is_not_offered(self):
+        """Forgets to pass `agent` must mean *fewer* models, never more — the bug
+        this whole class exists for was a list builder that never asked."""
+        from providers import client_may_offer
+        assert client_may_offer("opencode", None) is False
+
+    def test_the_registry_scopes_opencode_to_the_opencode_client(self):
+        from sync_config import PROVIDERS
+        assert PROVIDERS["opencode"]["client_agents"] == ["opencode"]
+        # Scoping is not the same as unreachable: the gateway still serves the VM.
+        assert PROVIDERS["opencode"].get("client_only") is None
+
+    # --- the two list builders, per client --------------------------------- #
+
+    def test_goose_and_qoder_lists_hold_no_opencode_model_or_vm(self):
+        for agent in ("goose", "qoder", None):
+            models = collect_model_ids(self.CONFIG, agent=agent)
+            assert not self._names_opencode(models), (agent, models)
+        assert any(m.startswith("groq/") for m in collect_model_ids(self.CONFIG, agent="goose"))
+        assert "free" in collect_model_ids(self.CONFIG, agent="goose")
+
+    def test_the_opencode_client_still_gets_its_models_and_its_vm(self):
+        models = collect_model_ids(self.CONFIG, agent="opencode")
+        assert "opencode/mimo-v2.5-free" in models
+        assert "opencode" in models
+        assert "groq/llama-3.1-8b" in models
+
+    def test_the_opencode_provider_block_is_built_for_the_opencode_client(self):
+        """`build_gomodel_provider` writes OpenCode's own file, so it is the one
+        caller that must see the scoped names."""
+        provider = build_gomodel_provider(self.CONFIG, agent="opencode")
+        assert "opencode" in provider["models"]
+        assert "opencode/mimo-v2.5-free" in provider["models"]
+        # And it obeys the same rule when asked for another client.
+        other = build_gomodel_provider(self.CONFIG, agent="qoder")
+        assert not self._names_opencode(other["models"])
+
+    # --- through the real syncers ----------------------------------------- #
+
+    def test_goose_writes_no_opencode_name(self, tmp_path):
+        out = tmp_path / "gomodel.json"
+        sync_goose(self.CONFIG, out, {"store_secret": False},
+                   goose_config_path=tmp_path / "config.yml",
+                   secrets_path=tmp_path / "secrets.yaml")
+        assert not self._names_opencode(json.loads(out.read_text())["models"])
+
+    def test_qoder_writes_no_opencode_name(self, tmp_path):
+        out = tmp_path / "settings.json"
+        out.write_text("{}")
+        sync_qoder(self.CONFIG, out)
+        assert not self._names_opencode(
+            json.loads(out.read_text())["providers"][QODER_PROVIDER_ID]["model"])
+
+    def test_opencodes_own_file_keeps_them(self, tmp_path):
+        oc_path = tmp_path / "opencode.jsonc"
+        sync_opencode(self.CONFIG, oc_path)
+        models = json.loads(oc_path.read_text())["provider"]["gomodel"]["models"]
+        assert "opencode" in models and "opencode/mimo-v2.5-free" in models
+
+
+# --------------------------------------------------------------------------- #
 # benchmarks: VM ranking (VM_BENCHMARK_RANKING)
 # --------------------------------------------------------------------------- #
 
