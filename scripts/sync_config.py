@@ -37,9 +37,15 @@ Optional keys on any entry:
                  — agents.py writes them into that client's own config instead
   "aggregate_vm_excluded"  True keeps a provider out of the shared pools (`free`,
                  cross-provider, benchmark, multimodal) while still routing it
-                 through the gateway: it gets its own `<name>` VM, and clients
-                 are given that VM. Use it when the offer is a quota of its own
+                 through the gateway: it gets its own `<name>` VM, which a client
+                 can be pointed at. Use it when the offer is a quota of its own
                  that a round robin over every free model would spend wrongly.
+  "client_agents"  which agent configs may name this provider's models (a list of
+                 AGENTS keys, e.g. ["opencode"]). Absent = every chat client gets
+                 them. Use it when the host serves the gateway route but confines
+                 the offer to its own client, so a model in Goose's or Qoder's
+                 list is a call that fails. Scope covers the provider's `<name>`
+                 VM too; it is not the same as "client_only", which kills the VM.
   "expires"      YYYY-MM-DD, last day of a temporary campaign — afterwards the
                  entry is dropped from config.yaml automatically
   "campaign"     label printed next to the expiry during sync
@@ -132,6 +138,12 @@ PROVIDERS = {
         "free_suffix": "-free",
         "api_key_env": "OPENCODE_API_KEY",
         "aggregate_vm_excluded": True,
+        # These ids reach the gateway, but Zen confines its free tier to its own
+        # client — measured: 6 of 7 caught ids answer 403 "OpenCode's free tier can
+        # only be used from within OpenCode". So only OpenCode's config may name
+        # them; Goose and Qoder got 9 such entries each, all failing on first call.
+        # The name must match an AGENTS key.
+        "client_agents": ["opencode"],
     },
 
     # --- Add more below ---

@@ -246,6 +246,28 @@ def is_client_excluded(name: str) -> bool:
     return is_media(name) or is_client_only(name)
 
 
+def client_may_offer(provider_name: str, agent: Optional[str]) -> bool:
+    """May THIS agent's config name models from this provider?
+
+    The fourth question, and the one `is_client_excluded` cannot answer: it asks
+    whether *any* chat client may call a provider, so OpenCode Zen passes — the
+    gateway really does serve `opencode/*`. But upstream confines that free tier to
+    the OpenCode client ("OpenCode's free tier can only be used from within
+    OpenCode", measured as a 403 on 6 of 7 caught ids), so naming it in Goose or
+    Qoder is a list whose every first call fails.
+
+    `"client_agents": ["opencode"]` in sync_config.py is that answer. No key means
+    no restriction, so every existing entry behaves as before. An absent `agent`
+    means *refuse* a restricted provider: a caller that forgets to say who is
+    asking must never re-open the leak this closes.
+    """
+    cfg = PROVIDERS.get(provider_name)
+    allowed = cfg.get("client_agents") if isinstance(cfg, dict) else None
+    if not allowed:
+        return True
+    return agent in allowed
+
+
 # Client-tier model name segments that benchmark leaderboards don't include
 # (e.g. opencode's muse-spark-1.3-contributor-free is just "Muse Spark 1.3").
 CLIENT_TIER_SEGMENTS = {"contributor"}

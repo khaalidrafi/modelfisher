@@ -37,6 +37,7 @@ from typing import Any, Callable, Dict, List, Optional
 import yaml
 
 from providers import (is_client_excluded, is_image_model, is_client_only,
+                       client_may_offer,
                        is_systemone_model, IMAGE_SUFFIX)
 from sync_config import AGENTS, DOTFILES_DIR, WRITE_ORIGINAL_DIRS
 from sync import load_config, rule, C
@@ -192,8 +193,12 @@ def datetime_stamp() -> str:
     return datetime.now().strftime("%Y%m%d%H%M%S")
 
 
-def build_gomodel_provider(config: dict) -> Dict[str, Any]:
+def build_gomodel_provider(config: dict,
+                           agent: Optional[str] = None) -> Dict[str, Any]:
     """Collect all models from all providers into a single GoModel provider.
+
+    `agent` is the client this block is written for — here, "opencode" — and a
+    provider scoped by `"client_agents"` is named only in the configs it lists.
 
     Chat clients only: media providers (image/audio models, reached through
     GoModel's passthrough API) and client-only providers are skipped, exactly as
@@ -211,6 +216,8 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
     # Real models from providers
     for prov_name, prov in go_providers.items():
         if not isinstance(prov, dict) or is_client_excluded(prov_name):
+            continue
+        if not client_may_offer(prov_name, agent):
             continue
         for m in prov.get("models", []):
             mid = m.get("id") if isinstance(m, dict) else m
@@ -231,6 +238,10 @@ def build_gomodel_provider(config: dict) -> Dict[str, Any]:
             continue
         source = vm.get("source", "")
         if not source or is_client_excluded(source):
+            continue
+        # A per-provider VM is named after its provider, so the scope rule applies
+        # to the pool too — leaving `opencode` in Goose's list would keep the leak.
+        if not client_may_offer(source, agent):
             continue
         if str(source).endswith(IMAGE_SUFFIX):
             continue
@@ -350,7 +361,7 @@ def sync_opencode(config: dict, output_path: Path,
     # Set/merge the single gomodel provider
     if "provider" not in oc_config:
         oc_config["provider"] = {}
-    oc_config["provider"]["gomodel"] = build_gomodel_provider(config)
+    oc_config["provider"]["gomodel"] = build_gomodel_provider(config, "opencode")
 
     # Zen's free models are declared in config.yaml but callable only here, so this
     # is the half that makes the catch usable.
@@ -402,8 +413,14 @@ def sync_opencode(config: dict, output_path: Path,
 # Goose agent
 # --------------------------------------------------------------------------- #
 
-def collect_model_ids(config: dict) -> List[str]:
+def collect_model_ids(config: dict,
+                      agent: Optional[str] = None) -> List[str]:
     """All callable model ids: real provider models + virtual models.
+
+    `agent` names the client this list is written for ("goose", "qoder"). A
+    provider scoped with `"client_agents"` is named only in the configs it lists,
+    and its per-provider VM goes the same way; no agent means a scoped provider
+    is left out, never offered to everything.
 
     A client-only provider and its VMs are excluded — those models answer only
     inside their own client. An aggregate-excluded one (OpenCode Zen, routed
@@ -423,6 +440,8 @@ def collect_model_ids(config: dict) -> List[str]:
     for prov_name, prov in config.get("providers", {}).items():
         if not isinstance(prov, dict) or is_client_excluded(prov_name):
             continue
+        if not client_may_offer(prov_name, agent):
+            continue
         for m in prov.get("models", []):
             mid = m.get("id") if isinstance(m, dict) else m
             if not mid:
@@ -439,6 +458,8 @@ def collect_model_ids(config: dict) -> List[str]:
             continue
         source = vm.get("source", "")
         if not source or source in seen or is_client_excluded(source):
+            continue
+        if not client_may_offer(source, agent):
             continue
         if str(source).endswith(IMAGE_SUFFIX):
             continue
@@ -576,7 +597,7 @@ def sync_goose(config: dict, output_path: Path,
     secrets_path = secrets_path or GOOSE_SECRETS.expanduser()
     env_file = env_file or ENV_FILE
 
-    models = collect_model_ids(config)
+    models = collect_model_ids(config, "goose")
     provider = build_custom_provider(models)
 
     if options.get("store_secret", True):
@@ -633,7 +654,7 @@ def sync_qoder(config: dict, output_path: Path,
     if settings is None:
         settings = {}
 
-    models = collect_model_ids(config)
+    models = collect_model_ids(config, "qoder")
     key = resolve_secret(GOMODEL_KEY_ENV, ENV_FILE)
 
     entry = {
