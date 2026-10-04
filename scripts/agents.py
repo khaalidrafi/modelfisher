@@ -650,7 +650,11 @@ def sync_qoder(config: dict, output_path: Path,
     providers = settings.get("providers")
     if not isinstance(providers, dict):
         providers = {}
-        settings["providers"] = {}
+        # The SAME dict, not a second one: the two lines below mutate `providers`,
+        # so a fresh settings.json (no "providers" key yet) used to keep an empty
+        # map in the file and silently drop the whole GoModel entry — the write
+        # looked successful and the return string even counted the models.
+        settings["providers"] = providers
     # Drop stale GoModel entries from earlier runs (our id, or ours by URL).
     for stale in [k for k, v in providers.items()
                   if isinstance(v, dict) and (k == QODER_PROVIDER_ID
