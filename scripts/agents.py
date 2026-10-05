@@ -68,6 +68,9 @@ ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 # Qoder CLI keeps custom providers inside its single settings.json.
 QODER_OUTPUT = Path("~/.qoder/settings.json")
 
+# MiniMax Code (the `mcode` CLI) keeps its providers inside one config.yaml.
+MINIMAX_OUTPUT = Path("~/.minimax/config.yaml")
+
 GOOSE_PROVIDER_NAME = "gomodel"
 GOOSE_DISPLAY_NAME = "GoModel"
 GOOSE_BASE_URL = "http://localhost:8080/v1/chat/completions"
@@ -578,6 +581,88 @@ def set_default_model(goose_config_path: Path, model: str, dry_run: bool = False
           f"-> {goose_config_path}" + (" [DRY RUN]" if dry_run else ""))
 
 
+def prune_goose_providers(goose_config_path: Path, dry_run: bool = False) -> List[str]:
+    """Reduce goose's config.yaml to the gateway. Returns the providers removed.
+
+    goose's `providers:` map used to be hand-written and owned by nobody: it
+    listed `gomodel` (the gateway) beside cloudflare, gemini, groq, opencode,
+    zai, openrouter and tokenharbor — seven entries that bypass GoModel and hand
+    goose the user's raw vendor key. Because no code wrote it, it only ever
+    rotted, and rotted in both directions at once:
+
+      * `tokenharbor` was still selectable, but the gateway does not serve it at
+        all — its own "unsupported model" 404 enumerates every model it has and
+        tokenharbor appears in none of them;
+      * `opencode` was still selectable, which this repo deliberately forbids
+        outside OpenCode (six of its seven free ids 403 in any other client);
+      * the providers llmfisher catches now — kilo, ollama-cloud — were missing.
+
+    Patching that file by hand fixes one copy and leaves the other rotting, which
+    is why it came back. Pruning here makes the gateway the only provider goose
+    can name, and the model list comes from the custom-provider JSON that
+    sync_goose already rewrites every run.
+
+    The gateway's own block is left verbatim: goose resolves `free` through its
+    base_url and api_key_env, so rebuilding it would be a regression, not a fix.
+    """
+    if not goose_config_path.exists():
+        return []
+
+    try:
+        loaded = yaml.safe_load(goose_config_path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, OSError) as e:
+        raise RuntimeError(f"{goose_config_path} is not readable YAML "
+                           f"({type(e).__name__}) — not touching it") from e
+    if loaded is None:
+        return []
+    if not isinstance(loaded, dict):
+        # Same guard as set_default_model, for the same reason: `or {}` here would
+        # turn a YAML shape we did not expect into a silent rewrite that drops
+        # every other key the user set in goose's config.
+        raise RuntimeError(f"{goose_config_path} does not hold a mapping "
+                           f"(got {type(loaded).__name__}) — not touching it")
+
+    providers = loaded.get("providers")
+    if not isinstance(providers, dict):
+        return []
+
+    stale = [name for name in providers if name != GOOSE_PROVIDER_NAME]
+    if not stale:
+        return []
+
+    for name in stale:
+        del providers[name]
+    # The default must not keep pointing at a provider we just deleted.
+    loaded["active_provider"] = GOOSE_PROVIDER_NAME
+
+    if not dry_run:
+        prepare_writable(goose_config_path)
+        with open(goose_config_path, "w") as f:
+            yaml.safe_dump(loaded, f, sort_keys=False, default_flow_style=False,
+                           width=1000)
+    print(f"  Removed {len(stale)} direct-vendor provider(s) from "
+          f"{goose_config_path} — goose reaches models through {GOOSE_PROVIDER_NAME}: "
+          f"{', '.join(sorted(stale))}" + (" [DRY RUN]" if dry_run else ""))
+    return stale
+
+
+def goose_config_paths(goose_config_path: Path) -> List[Path]:
+    """Every copy of goose's config.yaml this run must fix, live path first.
+
+    `GOOSE_OUTPUT` (the custom-provider JSON) is already dual-written by
+    run_agents, but goose's own config.yaml never was — it was passed straight
+    through. So a run could prune the live file and leave the $DOTFILES source
+    rotting, or the reverse, and whichever copy Guix Home happened to have
+    materialised is the one goose would read. "Fix it in both" is the only
+    version that survives a reconfigure, so both are written here.
+    """
+    paths = [goose_config_path]
+    mirrored = resolve_output(goose_config_path)
+    if mirrored != goose_config_path:
+        paths.append(mirrored)
+    return paths
+
+
 def sync_goose(config: dict, output_path: Path,
                options: Optional[Dict[str, Any]] = None,
                dry_run: bool = False,
@@ -611,9 +696,15 @@ def sync_goose(config: dict, output_path: Path,
     if not dry_run:
         save_json(provider, output_path)
 
+    # Unconditional, and before set_default: pruning is a correctness fix (goose
+    # must not bypass the gateway with a raw vendor key), not a preference.
+    for cfg in goose_config_paths(goose_config_path):
+        prune_goose_providers(cfg, dry_run=dry_run)
+
     if options.get("set_default"):
         model = options.get("default_model") or pick_default_model(models)
-        set_default_model(goose_config_path, model, dry_run=dry_run)
+        for cfg in goose_config_paths(goose_config_path):
+            set_default_model(cfg, model, dry_run=dry_run)
 
     return f"{output_path} ({len(models)} models)" + (" [DRY RUN]" if dry_run else "")
 
@@ -691,6 +782,130 @@ def sync_qoder(config: dict, output_path: Path,
 
 
 # --------------------------------------------------------------------------- #
+# MiniMax Code (mcode)
+# --------------------------------------------------------------------------- #
+
+# The provider key we own inside ~/.minimax/config.yaml. It is deliberately NOT
+# "minimax": that name is the user's own provider, and a syncer that overwrote it
+# would replace a signed-in account's model catalog with gateway routes.
+MINIMAX_PROVIDER_ID = "gomodel"
+
+# The gateway speaks OpenAI chat-completions. The built-in MiniMax provider in
+# this file uses @ai-sdk/anthropic because MiniMax's own endpoint takes Anthropic
+# messages — copying that npm here would make mcode POST /v1/messages at a
+# server that only routes /v1/chat/completions. Confirmed by `mcode provider add
+# --help`, whose --api-format choices are anthropic-messages,
+# openai-completions and openai-responses.
+MINIMAX_NPM = "@ai-sdk/openai-compatible"
+
+# mcode wants a `limit` per model. GoModel does not publish a context window per
+# routed model, so this is goose's own default rather than a guess about each
+# provider behind the gateway.
+MINIMAX_DEFAULT_CONTEXT = 128000
+MINIMAX_DEFAULT_OUTPUT = 8192
+
+
+def build_minimax_entry(models: List[str], key: str) -> Dict[str, Any]:
+    """One mcode provider entry for the gateway.
+
+    The shape was read off a live ~/.minimax/config.yaml and then proved against
+    the real CLI (`mcode exec --config ... --model gomodel/free` answered), not
+    inferred. Note `models` is a MAP keyed by id — mcode's picker looks ids up in
+    it — while every other agent in this file writes a list.
+    """
+    return {
+        "name": GOOSE_DISPLAY_NAME,
+        "npm": MINIMAX_NPM,
+        "models": {
+            m: {
+                "name": m,
+                "attachment": "true",
+                "reasoning": "false",
+                "tool_call": "true",
+                "temperature": "true",
+                "limit": {"context": MINIMAX_DEFAULT_CONTEXT,
+                          "output": MINIMAX_DEFAULT_OUTPUT},
+            }
+            for m in models
+        },
+        "model_order": list(models),
+        "options": {"apiKey": key, "baseURL": GOMODEL_BASE_URL},
+    }
+
+
+def sync_minimax(config: dict, output_path: Path,
+                 options: Optional[Dict[str, Any]] = None,
+                 dry_run: bool = False,
+                 env_file: Optional[Path] = None) -> str:
+    """Merge the GoModel gateway into MiniMax Code's own ~/.minimax/config.yaml.
+
+    This file is the user's, and holds everything about how their agent behaves
+    (logLevel, permissionMode, defaultModelVariant, their own `minimax` provider
+    with its model catalog and key). So we own exactly one key inside `provider:`
+    — MINIMAX_PROVIDER_ID — and touch nothing else, the same bargain sync_qoder
+    strikes with settings.json.
+
+    Two rules that are easy to get wrong:
+
+      * `defaultModel` is only filled in when absent. mcode rewrites this file
+        itself as it runs, and the user's own default (their signed-in MiniMax
+        model) is a choice, not stale data to correct.
+      * `options.apiKey` holds the key LITERALLY — there is no {env:VAR}
+        indirection — which is why AGENTS["minimax"] opts out of the $DOTFILES
+        dual-write. $DOTFILES is a git repo; a gateway key committed to it is the
+        whole risk.
+    """
+    del options  # no minimax-specific options yet
+    env_file = env_file or ENV_FILE
+
+    settings: Dict[str, Any] = {}
+    if output_path.exists():
+        try:
+            settings = yaml.safe_load(output_path.read_text(encoding="utf-8")) or {}
+        except (yaml.YAMLError, OSError) as e:
+            raise RuntimeError(f"{output_path} is not readable YAML "
+                               f"({type(e).__name__}) — not touching it") from e
+        if not isinstance(settings, dict):
+            raise RuntimeError(f"{output_path} does not hold a mapping "
+                               f"(got {type(settings).__name__}) — not touching it")
+
+    models = collect_model_ids(config, "minimax")
+    key = resolve_secret(GOMODEL_KEY_ENV, env_file)
+    entry = build_minimax_entry(models, key)
+
+    providers = settings.get("provider")
+    if not isinstance(providers, dict):
+        providers = {}
+        # The SAME dict, not a second one: the mutations below write into
+        # `providers`, so a fresh config would otherwise keep an empty map and
+        # silently drop the whole gateway entry.
+        settings["provider"] = providers
+    # Drop a stale gateway entry from an earlier run (ours by name, or ours by
+    # URL) so a renamed id cannot leave two half-live providers behind.
+    for stale in [k for k, v in providers.items()
+                  if isinstance(v, dict)
+                  and (k == MINIMAX_PROVIDER_ID
+                       or (v.get("options") or {}).get("baseURL") == GOMODEL_BASE_URL)]:
+        del providers[stale]
+    providers[MINIMAX_PROVIDER_ID] = entry
+
+    if not settings.get("defaultModel"):
+        settings["defaultModel"] = f"{MINIMAX_PROVIDER_ID}/{pick_default_model(models)}"
+
+    if dry_run:
+        return f"[DRY RUN] would write {output_path} ({len(models)} models)"
+
+    prepare_writable(output_path)
+    with open(output_path, "w") as f:
+        yaml.safe_dump(settings, f, sort_keys=False, default_flow_style=False,
+                       width=1000)
+    if not key:
+        print(f"  ⚠️  {GOMODEL_KEY_ENV} not found in env or {env_file} — "
+              f"the gateway provider will be rejected until it is set")
+    return f"{output_path} ({len(models)} models)"
+
+
+# --------------------------------------------------------------------------- #
 # Registry
 # --------------------------------------------------------------------------- #
 
@@ -698,6 +913,7 @@ AGENT_SYNCERS: Dict[str, Callable[..., str]] = {
     "opencode": sync_opencode,
     "goose": sync_goose,
     "qoder": sync_qoder,
+    "minimax": sync_minimax,
 }
 
 def agent_default_output(name: str) -> Path:
@@ -712,6 +928,7 @@ def agent_default_output(name: str) -> Path:
         "opencode": OPENCODE_OUTPUT,
         "goose": GOOSE_OUTPUT,
         "qoder": QODER_OUTPUT,
+        "minimax": MINIMAX_OUTPUT,
     }
     return defaults.get(name, Path(f"~/.config/{name}"))
 
