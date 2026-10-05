@@ -116,27 +116,56 @@ Three hosts from the same sweep still await your choice — all four answered =2
 | Host       | base_url                                  | What answers                                                                 |
 |------------+-------------------------------------------+------------------------------------------------------------------------------|
 | kilo       | =https://api.kilo.ai/api/gateway=          | *done* — 17 ids ending =free= (15 =:free= + =kilo-auto/free= + =openrouter/free=) |
-| vlm-run    | =https://gateway.vlm.run/v1/openai=        | 3 of 24 ids, alpha, ~100 req/day per IP                                      |
+| vlm-run    | =https://gateway.vlm.run/v1/openai=        | *re-checked 2026-10-04 23:2x: no longer keyless* — see below               |
 | uncloseai  | =https://hermes.ai.unturf.com/v1=          | 1 id; a reasoning model, so a small =max_tokens= returns =content: null=     |
 | llm7.io    | =https://api.llm7.io/v1=                  | keyless /per id/: =DeepSeek-V4-Flash-0731= → 200, =DeepSeek-V4.1-Flash= → 401 |
 
 *Ask before implementing:* which of these you actually want in the gateway — the flag
 now exists, so each is a registry entry and nothing more.
 
+* =vlm-run= changed under us, and the earlier "3 of 24" no longer holds. =
+Re-probed 2026-10-04 late evening: 10 of its 14 non-vision ids answer =403 "requires
+a paid account"=. The first four ids tried were OCR/SAM/hamer models answering
+=400 "requires at least one image"= — a payload complaint, so the original sample
+never tested auth at all. Keep the 3-of-24 figure out of the docs, or re-measure it;
+as of this pass vlm.run is *not* a candidate.
+
+
 * NEXT Wire in the leads you choose from today's pass                      :leads:
 
-The pass ran on the live =TYPESAFE_API_KEY= and accepted 25 leads from 3 seed
-pages; 12 endpoints were verified as serving a model list, and
-=--discover-official= opened 36 vendor pages and read 13 — 4 vendor-confirmed,
-9 refuted by the vendor's own page, 12 unreadable by a static GET.
+The pass ran on the live =TYPESAFE_API_KEY= and accepted 24 leads from 3 seed
+pages; =--discover-official= opened 35 vendor pages and read 13 — 4 vendor-confirmed,
+9 refuted by the vendor's own page, 11 unreadable by a static GET.
 
-| Provider     | Endpoint verified | Vendor page said            | Why it is interesting                                       |
-|--------------+-------------------+-----------------------------+-------------------------------------------------------------|
-| nvidianim    | yes               | unreadable                  | 132 free models listed, phone verification instead of a card |
-| llm7io      | yes               | unreadable                  | some ids callable with no key at all                         |
-| aionlabs     | yes               | *confirmed free*            | =https://aionlabs.ai/pricing= backs the claim                |
-| mistralai   | no                | *confirmed free*            | $10/month of included usage, no card                         |
-| requesty     | yes               | refuted                     | the directory claims 200 req/day, no card, no trial expiry   |
+*Second, stronger measurement.* "Endpoint verified" only means =/models= answered.
+So every keyless-looking candidate was then *probed* — a real chat call, no
+Authorization header at all — which is the only thing that answers "can I use this
+right now":
+
+| Provider          | ids listed | probed | answered 200 | Verdict now                       |
+|-------------------+------------+--------+--------------+-----------------------------------|
+| llm7io            | 68         | 6      | 2            | *usable now*, no key              |
+| uncloseai         | 1          | 1      | 1            | *usable now*, no key              |
+| ovhcloudaiendpoints | 24       | 3      | 2 (1 × 429)  | *usable now*, no key              |
+| vlm-run           | 24         | 10     | 0            | 403 "requires a paid account"     |
+| pollinationsai    | 300        | 4      | 0            | 401 — a key is free, not optional |
+| requesty          | 749        | 2      | 0            | 401                               |
+| huggingface       | 136        | 4      | 0            | 401                               |
+| nvidianim         | 81         | 4      | 0            | 401 "authorization header missing"|
+| modelscope        | 35         | 4      | 0            | 401                               |
+| aionlabs          | 6          | 3      | 0            | 401                               |
+| sambanova         | 6          | 3      | 0            | 401                               |
+
+The ids that answered: =llm7io= =DeepSeek-V4-Flash-0731= and =GLM-5.3-Flash=;
+=uncloseai= =turboderp/Qwen3.8-27B-exl3=; ovh =Mistral-7B-Instruct-v0.3= and
+=Mistral-Nemo-Instruct-2407= (its third id was a 429, i.e. a limit, not a wall).
+
+*=llm7.io= is keyless per id, in one listing.= Its 68 ids split 200 / 401 *within
+the same response*, so a suffix or name filter can never sort it — only a probe can.
+That is the argument for =keyless= skipping the credential and never the probe.
+
+*Ask before implementing:* llm7io, uncloseai and ovh are the three that need no
+account at all. Each is a registry entry plus ="keyless": True=; nothing else.
 
 Read the whole thing: [[file:discovery_report.org][discovery_report.org]]. Each lead there opens with the
 two links that pay off — where to claim the key, and which page states the offer.
