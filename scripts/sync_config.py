@@ -370,13 +370,23 @@ WRITE_ORIGINAL_DIRS = True
 
 AGENTS = {
     "opencode": {},
-    "goose": {},
+    # `set_default` writes GOOSE_PROVIDER/GOOSE_MODEL into goose's config.yaml, and
+    # the same run prunes every provider that bypasses the gateway. Both exist for
+    # the same reason: that file used to be hand-written and owned by nobody, so it
+    # offered goose a dead provider (tokenharbor), a forbidden one (opencode) and
+    # missed two live ones (kilo, ollama-cloud). Let the sync own it.
+    "goose": {"set_default": True, "default_model": "free"},
     # Qoder keeps its custom providers in ~/.qoder/settings.json, and that file
     # stores the key LITERALLY (its own tokenharbor provider does the same) — no
     # `{env:VAR}` indirection. So it must not be redirected into $DOTFILES, which
     # is a git repo: a gateway key would be committed. "dotfiles": False writes it
     # only to ~/.qoder/, which is 0600 and not version-controlled.
     "qoder": {"dotfiles": False},
+    # MiniMax Code (`mcode`) writes `options.apiKey` literally for the same reason
+    # qoder does, so it opts out of the $DOTFILES dual-write too. Its config.yaml
+    # also holds permissionMode, defaultModelVariant and the user's own signed-in
+    # `minimax` provider — only the `gomodel` provider key is ours.
+    "minimax": {"dotfiles": False},
 }
 
 # --------------------------------------------------------------------------- #

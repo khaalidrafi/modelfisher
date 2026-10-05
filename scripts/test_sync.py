@@ -78,6 +78,10 @@ from agents import (
     # qoder
     sync_qoder,
     QODER_PROVIDER_ID,
+    # minimax code
+    sync_minimax,
+    MINIMAX_PROVIDER_ID,
+    build_minimax_entry,
     # registry
     run_agents,
 )
@@ -2695,7 +2699,10 @@ def gomodel_config(tmp_path):
 
 
 class TestGooseSync:
-    def test_writes_provider_json(self, gomodel_config, tmp_path):
+    def test_writes_provider_json(self, gomodel_config, tmp_path, monkeypatch):
+        # GOOSE_CONFIG must be redirected too: sync_goose also prunes goose's own
+        # config.yaml, and unpatched it expanduser()s to the REAL ~/.config.
+        monkeypatch.setattr("agents.GOOSE_CONFIG", tmp_path / "goose_config.yaml")
         out = tmp_path / "custom_providers" / "gomodel.json"
         sync_goose(gomodel_config, out, {"store_secret": False})
         data = json.loads(out.read_text())
@@ -2777,6 +2784,7 @@ class TestGooseSync:
         goose_cfg.write_text(yaml.safe_dump({"GOOSE_PROVIDER": "google"}))
         monkeypatch.setattr("agents.GOOSE_CONFIG", goose_cfg)
         monkeypatch.setattr("agents.GOOSE_OUTPUT", out)
+        monkeypatch.setattr("agents.GOOSE_CONFIG", tmp_path / "goose_config.yaml")
         monkeypatch.setattr("agents.AGENTS",
                             {"goose": {"set_default": True, "store_secret": False}})
         results = run_agents(gomodel_config)
@@ -2788,6 +2796,7 @@ class TestGooseSync:
     def test_output_option_redirects_write(self, gomodel_config, tmp_path, monkeypatch):
         """'output' in the AGENTS entry overrides the default path."""
         monkeypatch.setattr("agents.DOTFILES_DIR", "")  # no dotfiles redirect
+        monkeypatch.setattr("agents.GOOSE_CONFIG", tmp_path / "goose_config.yaml")
         monkeypatch.setattr("agents.AGENTS",
                             {"goose": {"output": str(tmp_path / "redirected.json"),
                                        "store_secret": False}})
@@ -2798,6 +2807,7 @@ class TestGooseSync:
     def test_readonly_output_does_not_crash_run(self, gomodel_config, tmp_path, monkeypatch):
         """A read-only output path is reported and skipped — other agents still run."""
         monkeypatch.setattr("agents.DOTFILES_DIR", "")  # no dotfiles redirect
+        monkeypatch.setattr("agents.GOOSE_CONFIG", tmp_path / "goose_config.yaml")
         readonly_dir = tmp_path / "ro"
         readonly_dir.mkdir()
         readonly_dir.chmod(0o555)
@@ -2906,6 +2916,8 @@ class TestDotfilesRedirect:
                             tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc")
         monkeypatch.setattr("agents.GOOSE_OUTPUT",
                             tmp_path / "home" / ".config" / "goose" / "gomodel.json")
+        monkeypatch.setattr("agents.GOOSE_CONFIG",
+                            tmp_path / "home" / ".config" / "goose" / "config.yaml")
         monkeypatch.setattr("agents.AGENTS",
                             {"opencode": {}, "goose": {"store_secret": False}})
         results = run_agents(gomodel_config)
@@ -3100,6 +3112,7 @@ class TestGooseSecretStorage:
         env = self._env_file(tmp_path, 'export GOMODEL_MASTER_KEY="sk-test"\n')
         out = tmp_path / "gomodel.json"
         secrets = tmp_path / "secrets.yaml"
+        monkeypatch.setattr("agents.GOOSE_CONFIG", tmp_path / "goose_config.yaml")
         sync_goose(gomodel_config, out, {}, secrets_path=secrets, env_file=env)
         assert yaml.safe_load(secrets.read_text()) == {"GOMODEL_MASTER_KEY": "sk-test"}
 
@@ -3108,6 +3121,7 @@ class TestGooseSecretStorage:
         env = self._env_file(tmp_path, 'export GOMODEL_MASTER_KEY="sk-test"\n')
         out = tmp_path / "gomodel.json"
         secrets = tmp_path / "secrets.yaml"
+        monkeypatch.setattr("agents.GOOSE_CONFIG", tmp_path / "goose_config.yaml")
         sync_goose(gomodel_config, out, {"store_secret": False},
                    secrets_path=secrets, env_file=env)
         assert not secrets.exists()
@@ -3793,6 +3807,294 @@ class TestGatewayReload:
             monkeypatch.setattr(sync, "parse_args", lambda: args)
             sync.main()
             assert events == ["write", "reload"], flag
+
+
+# --------------------------------------------------------------------------- #
+# goose: the gateway is the only provider goose is allowed to talk to
+# --------------------------------------------------------------------------- #
+
+class TestGooseGatewayOnly:
+    """goose's config.yaml carried a `providers:` map that NO code owned.
+
+    Measured on the real file: `gomodel` (the gateway) plus cloudflare, gemini,
+    groq, opencode, zai, openrouter and tokenharbor — seven entries that bypass
+    GoModel entirely and hand the user's raw vendor key to goose. It drifted until
+    it was plainly wrong: `tokenharbor` no longer exists anywhere in the gateway
+    (its own 404 enumerates every model it serves and tokenharbor is in none of
+    them), `opencode` is a client-only provider this repo deliberately keeps out
+    of goose, and the two providers llmfisher catches now (kilo, ollama-cloud)
+    were missing entirely.
+
+    So the map was stale in both directions at once, and "fix it in both
+    $DOTFILES and the live path" only ever patched the copy. These tests pin the
+    rule that stops it drifting again: goose reaches models through the gateway,
+    and the gateway's model list is the one llmfisher writes."""
+
+    CONFIG = {
+        "providers": {
+            "groq": {"models": [{"id": "llama-3.1-8b"}]},
+            "kilo": {"models": [{"id": "kilo-auto/free"}]},
+        },
+        "virtual_models": [
+            {"source": "free", "targets": [{"model": "groq/llama-3.1-8b"}]},
+        ],
+    }
+
+    STALE = {
+        "active_provider": "gomodel",
+        "providers": {
+            "gomodel": {"enabled": True, "type": "openai", "model": "free",
+                        "api_key_env": "GOMODEL_MASTER_KEY",
+                        "base_url": "http://localhost:8080/v1/chat/completions"},
+            "cloudflare": {"enabled": True, "model": "@cf/x"},
+            "gemini": {"enabled": True, "model": "antigravity-preview"},
+            "groq": {"enabled": True, "model": "allam-2-7b"},
+            "opencode": {"enabled": True, "model": "jev-1.13-free",
+                         "api_key_env": "OPENCODE_API_KEY",
+                         "base_url": "https://opencode.ai/zen/v1"},
+            "zai": {"enabled": True, "model": "glm-4.7-flash"},
+            "openrouter": {"enabled": True, "model": "cohere/north-mini-code:free"},
+            "tokenharbor": {"enabled": True, "model": "deepseek-v4-flash:free"},
+        },
+    }
+
+    def _write(self, tmp_path):
+        cfg_path = tmp_path / "config.yaml"
+        cfg_path.write_text(yaml.safe_dump(self.STALE, sort_keys=False))
+        return cfg_path
+
+    def _sync(self, tmp_path, **opts):
+        cfg_path = self._write(tmp_path)
+        options = {"store_secret": False, "set_default": True,
+                   "default_model": "free"}
+        options.update(opts)
+        sync_goose(self.CONFIG, tmp_path / "gomodel.json", options,
+                   goose_config_path=cfg_path,
+                   secrets_path=tmp_path / "secrets.yaml")
+        return yaml.safe_load(cfg_path.read_text())
+
+    # --- the prune --------------------------------------------------------- #
+
+    def test_every_bypassing_provider_is_removed(self, tmp_path):
+        cfg = self._sync(tmp_path)
+        assert set(cfg["providers"]) == {"gomodel"}
+
+    def test_the_gateway_block_survives_untouched(self, tmp_path):
+        cfg = self._sync(tmp_path)
+        # Not rebuilt from nothing: the gateway's own base_url/api_key_env are
+        # what goose resolves `free` against, so they must survive verbatim.
+        assert cfg["providers"]["gomodel"]["base_url"] == \
+            "http://localhost:8080/v1/chat/completions"
+        assert cfg["providers"]["gomodel"]["api_key_env"] == "GOMODEL_MASTER_KEY"
+
+    def test_active_provider_stays_on_the_gateway(self, tmp_path):
+        assert self._sync(tmp_path)["active_provider"] == "gomodel"
+
+    def test_no_vendor_api_key_is_left_in_goose_config(self, tmp_path):
+        # The failure this whole class exists for: goose reading a raw vendor key
+        # out of this file is the one way the gateway gets bypassed silently.
+        self._sync(tmp_path)
+        blob = (tmp_path / "config.yaml").read_text()
+        for env in ("OPENCODE_API_KEY", "CLOUDFLARE_API_KEY", "GROQ_API_KEY",
+                    "TOKENHARBOR_API_KEY", "ZAI_API_KEY", "OPENROUTER_API_KEY"):
+            assert env not in blob
+
+    def test_unrelated_top_level_keys_are_preserved(self, tmp_path):
+        path = self._write(tmp_path)
+        doc = yaml.safe_load(path.read_text())
+        doc["extensions"] = {"developer": {"enabled": True}}
+        doc["GOOSE_MODE"] = "auto"
+        path.write_text(yaml.safe_dump(doc, sort_keys=False))
+        sync_goose(self.CONFIG, tmp_path / "gomodel.json",
+                   {"store_secret": False, "set_default": True},
+                   goose_config_path=path,
+                   secrets_path=tmp_path / "secrets.yaml")
+        cfg = yaml.safe_load(path.read_text())
+        assert cfg["extensions"] == {"developer": {"enabled": True}}
+        assert cfg["GOOSE_MODE"] == "auto"
+
+    def test_default_model_is_written_so_goose_needs_no_provider_block(self, tmp_path):
+        cfg = self._sync(tmp_path)
+        # `goose info -v` derives GOOSE_MODEL from the active provider's block;
+        # once the block is the only entry, this pair is what pins the default.
+        assert cfg["GOOSE_PROVIDER"] == "gomodel"
+        assert cfg["GOOSE_MODEL"] == "free"
+
+    def test_a_file_that_is_not_a_mapping_is_left_alone(self, tmp_path):
+        path = tmp_path / "config.yaml"
+        path.write_text("- just\n- a\n- list\n")
+        with pytest.raises(RuntimeError):
+            sync_goose(self.CONFIG, tmp_path / "gomodel.json",
+                       {"store_secret": False},
+                       goose_config_path=path,
+                       secrets_path=tmp_path / "secrets.yaml")
+        assert yaml.safe_load(path.read_text()) == ["just", "a", "list"]
+
+    def test_dry_run_writes_nothing(self, tmp_path):
+        cfg_path = self._write(tmp_path)
+        before = cfg_path.read_text()
+        sync_goose(self.CONFIG, tmp_path / "gomodel.json",
+                   {"store_secret": False, "set_default": True}, dry_run=True,
+                   goose_config_path=cfg_path,
+                   secrets_path=tmp_path / "secrets.yaml")
+        assert cfg_path.read_text() == before
+
+    def test_both_the_live_file_and_the_dotfiles_source_are_pruned(self, tmp_path,
+                                                                  monkeypatch):
+        """The reason this bug kept coming back, so pin it directly.
+
+        run_agents dual-writes the model list to $DOTFILES and to ~/.config, but
+        goose's own config.yaml was passed through untouched. Pruning one copy
+        left the other rotting, and whichever one Guix Home had materialised is
+        the one goose reads — so the fix evaporated on the next reconfigure.
+        """
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        home_cfg = tmp_path / "home" / ".config" / "goose" / "config.yaml"
+        home_cfg.parent.mkdir(parents=True)
+        home_cfg.write_text(yaml.safe_dump(self.STALE, sort_keys=False))
+        dotfiles_cfg = tmp_path / "dotfiles" / ".config" / "goose" / "config.yaml"
+        dotfiles_cfg.parent.mkdir(parents=True)
+        dotfiles_cfg.write_text(yaml.safe_dump(self.STALE, sort_keys=False))
+
+        sync_goose(self.CONFIG, tmp_path / "gomodel.json",
+                   {"store_secret": False, "set_default": True},
+                   goose_config_path=home_cfg,
+                   secrets_path=tmp_path / "secrets.yaml")
+
+        for path in (home_cfg, dotfiles_cfg):
+            cfg = yaml.safe_load(path.read_text())
+            assert set(cfg["providers"]) == {"gomodel"}, path
+            assert cfg["GOOSE_MODEL"] == "free", path
+
+
+# --------------------------------------------------------------------------- #
+# MiniMax Code (mcode) — the gateway as a custom provider
+# --------------------------------------------------------------------------- #
+
+class TestSyncMinimaxCode:
+    """`mcode` keeps its providers in ~/.minimax/config.yaml under `provider:`.
+
+    The shape is not a guess: it was read off the live file and then proved by
+    running the real CLI against a candidate config —
+
+        mcode exec --config <file> --model gomodel/free --max-steps 1 \\
+                   --permission off "Reply with exactly: PONG"
+        -> PONG
+
+    `mcode provider add --help` independently confirms the same three fields
+    (`--base-url`, `--api-format openai-completions`, `--model`, repeatable),
+    and that the gateway must be spoken to as OpenAI chat-completions rather
+    than as the Anthropic messages API the built-in MiniMax provider uses."""
+
+    CONFIG = {
+        "providers": {
+            "groq": {"models": [{"id": "llama-3.1-8b"}]},
+            "gemini": {"models": [{"id": "gemini-3.8-flash",
+                                   "metadata": {"modes": ["image_generation"]}}]},
+        },
+        "virtual_models": [
+            {"source": "free", "targets": [{"model": "groq/llama-3.1-8b"}]},
+            {"source": "free-image", "targets": []},
+        ],
+    }
+
+    def test_entry_is_an_openai_compatible_provider(self):
+        entry = build_minimax_entry(["free"], "secret-key")
+        assert entry["npm"] == "@ai-sdk/openai-compatible"
+        assert entry["options"]["baseURL"] == "http://localhost:8080/v1"
+        assert entry["options"]["apiKey"] == "secret-key"
+
+    def test_models_are_a_map_keyed_by_id(self):
+        entry = build_minimax_entry(["free", "kilo/kilo-auto/free"], "k")
+        assert list(entry["models"]) == ["free", "kilo/kilo-auto/free"]
+        # The picker reads `name`; mcode needs it per model.
+        assert entry["models"]["free"]["name"] == "free"
+
+    def test_model_order_matches_the_model_list(self):
+        entry = build_minimax_entry(["free", "groq/m1"], "k")
+        assert entry["model_order"] == ["free", "groq/m1"]
+
+    def test_image_models_and_image_pools_are_excluded(self, tmp_path):
+        # Same rule as every other chat client: a generator answers on
+        # /v1/images/generations, so naming one here is a list whose first call
+        # fails.
+        out = tmp_path / "config.yaml"
+        out.write_text("{}\n")
+        sync_minimax(self.CONFIG, out)
+        cfg = yaml.safe_load(out.read_text())
+        ids = list(cfg["provider"][MINIMAX_PROVIDER_ID]["models"])
+        assert "gemini/gemini-3.8-flash" not in ids
+        assert "free-image" not in ids
+        assert "free" in ids and "groq/llama-3.1-8b" in ids
+
+    def test_default_model_is_namespaced_by_provider(self, tmp_path, monkeypatch):
+        out = tmp_path / "config.yaml"
+        out.write_text("{}\n")
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "k")
+        monkeypatch.setattr("agents.resolve_secret", lambda *a, **k: "k")
+        sync_minimax(self.CONFIG, out)
+        cfg = yaml.safe_load(out.read_text())
+        assert cfg["defaultModel"] == f"{MINIMAX_PROVIDER_ID}/free"
+
+    def test_the_users_own_minimax_provider_is_never_touched(self, tmp_path):
+        out = tmp_path / "config.yaml"
+        out.write_text(yaml.safe_dump({
+            "logLevel": "debug",
+            "permissionMode": "bypassPermissions",
+            "defaultModel": "minimax/MiniMax-M3",
+            "provider": {"minimax": {"name": "MiniMax",
+                                     "npm": "@ai-sdk/anthropic",
+                                     "models": {"MiniMax-M3": {"name": "M3"}},
+                                     "options": {"apiKey": "keep-me"}}},
+        }, sort_keys=False))
+        sync_minimax(self.CONFIG, out)
+        cfg = yaml.safe_load(out.read_text())
+        # Every user setting survives; only our own provider key is added.
+        assert cfg["logLevel"] == "debug"
+        assert cfg["permissionMode"] == "bypassPermissions"
+        assert cfg["provider"]["minimax"]["options"]["apiKey"] == "keep-me"
+        assert cfg["provider"]["minimax"]["models"]["MiniMax-M3"]["name"] == "M3"
+        # ... and the user's own default model choice is NOT overwritten.
+        assert cfg["defaultModel"] == "minimax/MiniMax-M3"
+
+    def test_a_stale_gateway_entry_is_replaced_not_duplicated(self, tmp_path):
+        out = tmp_path / "config.yaml"
+        out.write_text(yaml.safe_dump({
+            "provider": {MINIMAX_PROVIDER_ID: {
+                "name": "stale", "models": {"gone": {"name": "gone"}},
+                "options": {"baseURL": "http://old", "apiKey": "old"}}}}))
+        sync_minimax(self.CONFIG, out)
+        cfg = yaml.safe_load(out.read_text())
+        assert list(cfg["provider"]) == [MINIMAX_PROVIDER_ID]
+        assert "gone" not in cfg["provider"][MINIMAX_PROVIDER_ID]["models"]
+        assert cfg["provider"][MINIMAX_PROVIDER_ID]["options"]["baseURL"] == \
+            "http://localhost:8080/v1"
+
+    def test_unparseable_config_is_never_overwritten(self, tmp_path):
+        out = tmp_path / "config.yaml"
+        out.write_text("provider: [this\n  is: broken\n")
+        with pytest.raises(RuntimeError):
+            sync_minimax(self.CONFIG, out)
+        assert "broken" in out.read_text()
+
+    def test_dry_run_writes_nothing(self, tmp_path):
+        out = tmp_path / "config.yaml"
+        out.write_text("{}\n")
+        sync_minimax(self.CONFIG, out, dry_run=True)
+        assert yaml.safe_load(out.read_text()) == {}
+
+    def test_it_is_registered_as_an_agent(self):
+        from agents import AGENT_SYNCERS, agent_default_output
+        assert "minimax" in AGENT_SYNCERS
+        assert str(agent_default_output("minimax")).endswith(".minimax/config.yaml")
+
+    def test_the_key_never_reaches_the_dotfiles_copy(self):
+        # ~/.minimax/config.yaml stores `options.apiKey` LITERALLY, and $DOTFILES
+        # is a git repo — so this agent must opt out of the dual-write exactly
+        # like qoder does. A gateway key committed to git is the whole risk.
+        from sync_config import AGENTS
+        assert AGENTS["minimax"].get("dotfiles") is False
 
 
 if __name__ == "__main__":
