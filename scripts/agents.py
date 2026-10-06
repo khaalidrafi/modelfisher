@@ -31,6 +31,7 @@ import argparse
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -270,26 +271,38 @@ def build_gomodel_provider(config: dict,
 def prepare_writable(path: Path) -> None:
     """Make `path` a regular writable file before an in-place rewrite.
 
-    Guix Home materialises a dotfiles-managed config as a symlink into the
-    read-only /gnu/store. Opening such a link for writing raises OSError
-    errno 30 (EROFS), so drop the link and let the caller write a real file
-    in its place. `guix home reconfigure` reinstalls the managed link
-    whenever the user wants this file managed again.
+    Two different obstacles, handled differently:
 
-    Only a link we could NOT write through is replaced, so a user-owned link
-    (e.g. ~/.config/goose/skills -> ~/.agents/skills, which is writable) keeps
-    working, and so does a link into a directory that is writable.
+    * A SYMLINK. Guix Home materialises a dotfiles-managed config as a link into
+      the read-only /gnu/store. Opening such a link for writing raises OSError
+      errno 30 (EROFS), so drop the link and let the caller write a real file in
+      its place. `guix home reconfigure` reinstalls the managed link whenever the
+      user wants this file managed again. Only a link we could NOT write through
+      is replaced, so a user-owned link (e.g. ~/.config/goose/skills ->
+      ~/.agents/skills, which is writable) keeps working, and so does a link into
+      a directory that is writable.
+    * A REGULAR FILE whose own mode denies writes (0444). Nothing to unlink, so
+      the previous version returned here and the caller's `open(path, "w")` then
+      failed with EACCES — which is what happened to the live
+      ~/.config/goose/config.yaml, and it silently blocked every goose write.
+      Add the owner-write bit instead; we are about to rewrite the contents
+      anyway, and nothing else about the file changes.
     """
-    if not path.is_symlink():
-        return
-    try:
-        os.stat(path)  # raises for a dangling link → nothing to preserve, replace it
-    except OSError:
+    if path.is_symlink():
+        try:
+            os.stat(path)  # raises for a dangling link → nothing to preserve, replace it
+        except OSError:
+            path.unlink()
+            return
+        if os.access(path, os.W_OK):
+            return
         path.unlink()
         return
-    if os.access(path, os.W_OK):
-        return
-    path.unlink()
+    if path.exists() and not os.access(path, os.W_OK):
+        # Only ever ADDS owner-write: the mode a user chose is otherwise kept,
+        # and a file we do not own still raises PermissionError, which run_agents
+        # already reports per agent instead of crashing the sync.
+        path.chmod(path.stat().st_mode | stat.S_IWUSR)
 
 
 def save_json(data: dict, path: Path) -> None:
@@ -798,11 +811,17 @@ MINIMAX_PROVIDER_ID = "gomodel"
 # openai-completions and openai-responses.
 MINIMAX_NPM = "@ai-sdk/openai-compatible"
 
-# mcode wants a `limit` per model. GoModel does not publish a context window per
-# routed model, so this is goose's own default rather than a guess about each
-# provider behind the gateway.
+# mcode wants a `limit` per model. GoModel does not publish a context window or
+# an output cap per routed model, so these are the gateway client's own defaults
+# rather than a guess about each provider behind it.
 MINIMAX_DEFAULT_CONTEXT = 128000
-MINIMAX_DEFAULT_OUTPUT = 8192
+# 4096, not something roomier, and this one is measured rather than chosen.
+# mcode derives max_tokens from `limit.output`, and the pool is heterogeneous:
+# with 8192 every call routed to groq/allam-2-7b was rejected by upstream Groq
+# with "max_tokens must be less than or equal to 4096". One provider's ceiling
+# has to be the client's, or the default model fails on a round-robin draw.
+# Raise it only if every provider in the gateway tolerates the higher value.
+MINIMAX_DEFAULT_OUTPUT = 4096
 
 
 def build_minimax_entry(models: List[str], key: str) -> Dict[str, Any]:

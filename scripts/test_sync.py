@@ -3939,6 +3939,27 @@ class TestGooseGatewayOnly:
                    secrets_path=tmp_path / "secrets.yaml")
         assert cfg_path.read_text() == before
 
+    def test_a_read_only_regular_file_is_still_pruned(self, tmp_path):
+        """The live file is mode 0444, not a Guix store symlink.
+
+        prepare_writable() used to return early for anything that was not a
+        symlink, so this file could never be rewritten: the sync printed
+        "Permission denied" and left the dead providers exactly where they were,
+        which is how "messed up again" survived a run that claimed to fix it.
+        """
+        cfg_path = self._write(tmp_path)
+        cfg_path.chmod(0o444)
+        # Called directly, not via _sync(): that helper rewrites the file first,
+        # which a 0444 file correctly refuses to allow.
+        sync_goose(self.CONFIG, tmp_path / "gomodel.json",
+                   {"store_secret": False, "set_default": True},
+                   goose_config_path=cfg_path,
+                   secrets_path=tmp_path / "secrets.yaml")
+        cfg = yaml.safe_load(cfg_path.read_text())
+        assert set(cfg["providers"]) == {"gomodel"}
+        # The mode is only ever loosened by owner-write, nothing else touched.
+        assert cfg_path.stat().st_mode & 0o444 == 0o444
+
     def test_both_the_live_file_and_the_dotfiles_source_are_pruned(self, tmp_path,
                                                                   monkeypatch):
         """The reason this bug kept coming back, so pin it directly.
@@ -4014,6 +4035,19 @@ class TestSyncMinimaxCode:
     def test_model_order_matches_the_model_list(self):
         entry = build_minimax_entry(["free", "groq/m1"], "k")
         assert entry["model_order"] == ["free", "groq/m1"]
+
+    def test_output_limit_fits_the_tightest_upstream_in_the_pool(self):
+        """mcode derives max_tokens from `limit.output`.
+
+        The gateway round-robins across providers with different ceilings, and
+        Groq caps this model at 4096 — with a roomier limit, every call drawn
+        from groq/allam-2-7b was rejected outright:
+            `max_tokens` must be less than or equal to `4096`
+        so the client's default has to be the pool's *minimum*, not a middle
+        guess, or the default model breaks on an unlucky draw.
+        """
+        entry = build_minimax_entry(["free"], "k")
+        assert entry["models"]["free"]["limit"]["output"] <= 4096
 
     def test_image_models_and_image_pools_are_excluded(self, tmp_path):
         # Same rule as every other chat client: a generator answers on
