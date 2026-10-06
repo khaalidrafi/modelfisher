@@ -2007,6 +2007,120 @@ class TestParseRankingSpec:
         assert parse_ranking_spec(42) is None
 
 
+class TestBenchmarkRankingAccumulatesAcrossSources:
+    """`run_benchmarks` must rank ONCE, with every source's results merged.
+
+    It used to call `apply_vm_rankings` INSIDE the per-source loop, so each pass
+    only knew its own `<benchmark>-<ranking>` keys. Measured on the real sync:
+    AA's pass ranked all 33 list-based VMs ("free: re-ranked by aa-coding →
+    aa-intelligence"), then ARENA's pass ran the same function with only
+    `arena-webdev` in hand and printed two warnings per VM:
+
+        ⚠️  free: ranking 'aa-coding' was not computed this run, skipping.
+
+    Today that is only noise — with no usable spec, `apply_vm_rankings` leaves
+    each VM alone — but it is a trap the moment arena-webdev reaches the chain.
+    A 6-model arena ranking would then be applied on its own in the second pass
+    and CLOBBER the 690-model AA ordering, which is exactly what the
+    sync_config.py comment warns against ("a 5-model ranking must not displace
+    aa-coding as the order of every list VM").
+    """
+
+    def _config(self):
+        return {
+            "providers": {
+                "groq": {"models": [{"id": "m1"}, {"id": "m3"}]},
+                "gemini": {"models": [{"id": "m2"}]},
+            },
+            "virtual_models": [
+                {"source": "free", "description": "All free chat models",
+                 "strategy": "round_robin",
+                 "targets": [{"model": "groq/m1"}, {"model": "gemini/m2"},
+                             {"model": "groq/m3"}]},
+            ],
+        }
+
+    def _sources(self):
+        return {
+            "aa": {"url": "https://x/aa", "rankings": ["coding"]},
+            "arena": {"url": "https://x/arena", "kind": "public",
+                      "rankings": ["webdev"]},
+        }
+
+    @staticmethod
+    def _rows(models, field):
+        """Benchmark rows shaped the way match_and_rank reads them: a `name`
+        that matches a config model, and an `evaluations` score to sort on."""
+        return [{"name": m, "evaluations": {field: 100 - i}}
+                for i, m in enumerate(models)]
+
+    def _run(self, tmp_path, aa_order, arena_order, monkeypatch):
+        from benchmarks import run_benchmarks
+        import benchmarks as B
+        # Pin the chain to the two sources under test, and give aa the key its
+        # availability check wants — otherwise `_resolve_vm_specs` returns [] and
+        # no ranking happens at all, which would make every assertion vacuous.
+        monkeypatch.setattr(B, "VM_RANKING_DEFAULT", ["aa-coding", "arena-webdev"])
+        monkeypatch.setenv("AA_API_KEY", "k")
+        rows = {
+            "aa": self._rows(aa_order, "artificial_analysis_coding_index"),
+            "arena": self._rows(arena_order, "rating"),
+        }
+        real_fetch = B.fetch_benchmark_data
+        B.fetch_benchmark_data = lambda name, cfg: rows[name]
+        try:
+            config = self._config()
+            run_benchmarks(config, tmp_path / "config.yaml")
+            return config
+        finally:
+            B.fetch_benchmark_data = real_fetch
+
+    def test_second_source_does_not_clobber_the_first(self, tmp_path, monkeypatch):
+        # The chain is aa-coding then arena-webdev, so AA orders first and
+        # arena-webdev only orders what AA left over. Before the fix the arena
+        # pass ran alone and produced groq/m3 first — a 2-model ranking
+        # displacing the whole AA order.
+        config = self._run(tmp_path, ["gemini/m2", "groq/m1"],
+                           ["groq/m3", "gemini/m2"], monkeypatch)
+        vm = next(v for v in config["virtual_models"] if v["source"] == "free")
+        assert [t["model"] for t in vm["targets"]] == ["gemini/m2", "groq/m1", "groq/m3"]
+
+    def test_no_not_computed_warnings_for_a_chain_member(self, tmp_path,
+                                                         monkeypatch, capsys):
+        self._run(tmp_path, ["gemini/m2", "groq/m1"], ["groq/m3"], monkeypatch)
+        out = capsys.readouterr().out
+        # aa-coding IS computed this run, so no VM may claim otherwise — that
+        # warning is the visible symptom of the per-source call.
+        assert "was not computed this run" not in out, out
+
+    def test_ranking_is_applied_once_with_merged_keys(self, tmp_path, monkeypatch):
+        """Every source's rankings reach a single apply_vm_rankings call."""
+        import benchmarks as B
+        from benchmarks import run_benchmarks
+        monkeypatch.setattr(B, "VM_RANKING_DEFAULT", ["aa-coding", "arena-webdev"])
+        monkeypatch.setenv("AA_API_KEY", "k")
+        seen = []
+        real_apply = B.apply_vm_rankings
+
+        def spy(config, ranked, dry_run=False):
+            seen.append(dict(ranked))
+            return real_apply(config, ranked, dry_run=dry_run)
+        B.apply_vm_rankings = spy
+        real_fetch = B.fetch_benchmark_data
+        rows = {"aa": self._rows(["gemini/m2"], "artificial_analysis_coding_index"),
+                "arena": self._rows(["groq/m3"], "rating")}
+        B.fetch_benchmark_data = lambda name, cfg: rows[name]
+        try:
+            run_benchmarks(self._config(), tmp_path / "config.yaml")
+        finally:
+            B.apply_vm_rankings = real_apply
+            B.fetch_benchmark_data = real_fetch
+        # One call, carrying both sources' rankings (aa also yields
+        # aa-intelligence, which the real BENCHMARKS entry declares).
+        assert len(seen) == 1, seen
+        assert {"aa-coding", "arena-webdev"} <= set(seen[0]), seen
+
+
 class TestApplyVmRankings:
     def _config(self):
         return {
