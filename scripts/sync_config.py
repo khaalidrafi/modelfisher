@@ -154,8 +154,21 @@ PROVIDERS = {
 
     # Its free ids carry a `:free` suffix, so the listing states the offer and
     # nothing is probed; see "free_suffix" at the top of this file.
+    #
+    # The host is `tokenharbor.ai` with NO `api.` subdomain. Measured
+    # 2026-10-06, with a live thk_live_… key:
+    #     https://api.tokenharbor.ai/v1/models → 404 {"message":"Application not found"}
+    #     https://tokenharbor.ai/v1/models     → 200, 64 models, 4 ending ":free"
+    #                                            (mimo-v2.5, mimo-v2.6-flash,
+    #                                             deepseek-v4-flash,
+    #                                             deepseek-v4.1-flash)
+    # and the vendor's own docs give `https://tokenharbor.ai/v1` as the OpenAI
+    # base URL in every example. The wrong host cost this provider 4 free models
+    # SILENTLY: a 404 listing is an empty one, which is indistinguishable from a
+    # provider that simply has no free tier. See AGENTS.md — "a provider that
+    # vanished" is a URL bug until it is proven otherwise.
     "tokenharbor": {
-        "base_url": "https://api.tokenharbor.ai/v1",
+        "base_url": "https://tokenharbor.ai/v1",
         "free_suffix": ":free",
     },
 
