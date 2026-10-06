@@ -760,6 +760,15 @@ def run_benchmarks(config: dict, config_path: Path,
     print(f"  Config has {len(target_map)} matchable models")
 
     results: Dict[str, int] = {}
+    # Every source's "<benchmark>-<ranking>" orders, MERGED, applied ONCE after
+    # the loop. Ranking inside the loop meant each pass saw only its own source:
+    # AA's pass ranked all 33 list-based VMs, then ARENA's pass re-ran the same
+    # function holding only `arena-webdev` and printed "ranking 'aa-coding' was
+    # not computed this run" for every VM. Harmless by luck (no usable spec
+    # leaves the order alone), but a trap: the moment arena-webdev joins the
+    # chain, a 6-model arena ranking gets applied on its own and clobbers the
+    # 690-model AA order — precisely what the sync_config.py comment forbids.
+    all_ranked: Dict[str, List[str]] = {}
 
     for source_name, source_cfg in selected.items():
         rule(f"Benchmark: {source_name.upper()}")
@@ -777,10 +786,7 @@ def run_benchmarks(config: dict, config_path: Path,
         failover_rankings = set(failover_cfg) if failover_cfg is not None else None
 
         ranked = match_and_rank(items, source_name, ranking_names, target_map)
-
-        # Reorder list-based VMs (e.g. "free") by benchmark ranking
-        vm_ranked = apply_vm_rankings(config, ranked, dry_run=dry_run)
-        results.update(vm_ranked)
+        all_ranked.update(ranked)
 
         if dry_run:
             for vm_name, targets in ranked.items():
@@ -797,8 +803,15 @@ def run_benchmarks(config: dict, config_path: Path,
         mm_results = build_multimodal_intersection_vms(config, ranked, dry_run=dry_run)
         results.update(mm_results)
 
+    # One pass over every list-based VM (free, per-provider, cross-provider) with
+    # all sources' rankings in hand, so the chain in VM_RANKING_DEFAULT can name
+    # any of them and each orders only what the previous one left unranked.
+    vm_ranked = apply_vm_rankings(config, all_ranked, dry_run=dry_run)
+    results.update(vm_ranked)
+
     # Widen benchmark VMs with the models of VMs listed in VM_FALLBACK_APPEND
-    # (runs after all sources so every benchmark VM exists).
+    # (runs after all sources so every benchmark VM exists — and after ranking,
+    # so the appended tail carries the ranked order rather than the raw one).
     rule("Fallback VM append (VM_FALLBACK_APPEND)")
     appended = append_fallback_vms(config, dry_run=dry_run)
     if not appended:
