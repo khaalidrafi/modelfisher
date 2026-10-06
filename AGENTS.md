@@ -620,6 +620,51 @@ day the month resets. `scripts/test_sync.py::TestQuotaExhaustedIsFree` (15 tests
 the spec, including the two-fingerprints-tables tests and the end-to-end
 provider-stays-in-config claim.
 
+### The rule also covers no-probe providers — and a vanished provider is a URL bug first
+
+The convention is **"Even if I reach monthly limits, config should include free
+models."** It is stated for *probed* providers, because that is where a 429 can
+be seen at all. It already holds, structurally, for a **no-probe** provider too,
+and it is worth saying why, because the two routes reach the same outcome by
+opposite means:
+
+| Route | Where "is it free?" is decided | A consumed allowance |
+|---|---|---|
+| probed | the probe answer | `429` + a period-quota wording → `RATE_LIMITED_BUT_FREE` → **kept** |
+| no-probe (`free_suffix`) | the listing's own suffix | **never asked** — the listing still states which ids are free, so they are kept |
+
+`tokenharbor` is the no-probe case (`"free_suffix": ":free"`): it is cut from the
+listing by suffix and never probed, so a spent monthly allowance cannot remove it
+at all. That is the desired behaviour, not an accident of skipping probes.
+
+**The corollary, and the bug this found.** `tokenharbor` had produced **zero**
+models for weeks, with nothing in `probe_cache.json` and no entry in
+`config.yaml` — which reads exactly like "the allowance is spent". It was not.
+Its `base_url` was `https://api.tokenharbor.ai/v1`, and that host answers:
+
+```
+https://api.tokenharbor.ai/v1/models → 404 {"message":"Application not found"}
+https://tokenharbor.ai/v1/models     → 200, 64 models, 4 ending ":free"
+```
+
+**A 404 listing is an empty listing.** There is no error a reader can see, so a
+wrong hostname is indistinguishable from a provider that offers nothing — and it
+survived every run, every test and every review, because the tests mock the
+fetch. So, in order:
+
+1. **Zero models is a URL bug until proven otherwise.** One `curl` of the vendor's
+   `/v1/models` settles it; the host is in `sync_config.py`, and the vendor's own
+   docs show the real one (`https://tokenharbor.ai/v1` — no `api.` subdomain) in
+   every example.
+2. **Only then is quota the explanation**, and even then the model stays (above).
+3. The rule that would have caught this at the source: *a provider that was
+   working and suddenly reports zero models is a fetch failure, not a verdict on
+   the offer.* `fetch_models` retrying does not help a 404 — it is not transient.
+
+Measured after the fix (2026-10-06, live `thk_live_…` key): 64 listed, 4 free —
+`mimo-v2.5:free`, `mimo-v2.6-flash:free`, `deepseek-v4-flash:free`,
+`deepseek-v4.1-flash:free`.
+
 ## CLI flags (`sync.py`)
 
 ```bash
