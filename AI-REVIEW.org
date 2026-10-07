@@ -6,6 +6,89 @@ Working notes on the changes the agent made in the sessions around 2026-10-04.
 Each entry says what to look at, which commit holds it, and what the agent could
 not decide on your behalf. Read the heading first; the body is the evidence.
 
+* NEXT Choose which of the 28 discovered leads to eat                          :discovery:
+<2026-10-07 Wed>
+
+One deep pass (five seeds, =--discover-verify --discover-agent --discover-official=)
+accepted *28 leads*, and the pass itself proved something narrower than that number:
+only *12 of them serve a model list without a key*, and of those 12 only *one answers a
+chat call keyless* — the rest are signup leads, not catches. Every line below was
+measured today with =curl=/=requests= from this machine, so =verified= in
+=discovery_report.org= is not being trusted as "usable".
+
+12 endpoints whose =/models= answers with no credential (model count is the live one):
+
+| host                          | ids | keyless chat call                                      |
+|-------------------------------+-----+--------------------------------------------------------|
+| =router.requesty.ai/v1=       | 759 | =401 Unauthorized=                                     |
+| =api.airforce/v1=             | 637 | =401 Missing Authorization=                             |
+| =gen.pollinations.ai/v1=      | 306 | *200 — see below*                                      |
+| =api.routeway.ai/v1=          | 280 | =403= (Cloudflare page, not the API's own answer)      |
+| =api.deepinfra.com/v1/openai= | 181 | =401 missing API key= — and it carries a dated grant    |
+| =router.huggingface.co/v1=    | 137 | =401= (an HTML body, not JSON)                          |
+| =integrate.api.nvidia.com/v1= |  80 | =401 authorization header missing=                     |
+| =api.llm7.io/v1=              |  66 | =429 Too many concurrent requests for this client=      |
+| =api-inference.modelscope.cn= |  35 | =401 Authentication failed=                             |
+| =…kepler.ai.cloud.ovh.net=    |  24 | =404 model_not_found= (listing is public, calls are not) |
+| =api.aionlabs.ai/v1=          |   6 | =401 credentials were not provided=                     |
+| =api.sambanova.ai/v1=         |   6 | =401 You didn't provide an API key=                     |
+
+The one real keyless catch is =pollinations.ai=, and it is narrow: of its 306 ids only
+=community/scriptsnsenses-sys/flux-2-dev-free= and =…sdxl-lightning-free= answered =200=
+keyless; =openai/gpt-5.4-nano=, =anthropic/claude-sonnet-5.5=, =liquid/d1= and even
+=community/vendouple/muse-glimmer-30b:free= all answered =401 "A valid API key is
+required"=. So a ="keyless": True= entry there would name a tier that mostly refuses —
+worth declaring only if you want those two community generators, and its =-free= names
+are /not/ a price signal the way =kilo='s are.
+
+Two leads carry an expiry the code read off the page's own words, both /signup-relative/
+so the day is the earliest claim possible (a later signup ends sooner, never later):
+
+  - =cerebras= ($5 credit, 30 days) → =expires: 2026-11-06=, but =verified: False= —
+    the =cerebras.ai/inference= URL in the listing is a marketing page, not an endpoint,
+    so this lead needs the real =api.cerebras.ai/v1= key path before it is anything.
+  - =deepinfra= ($5 credit, 90 days) → =expires: 2027-01-05=, =verified: True= with 181
+    listed models. The one dated lead that is also a live host.
+
+And the vendor-confirmation tier earned its keep in the negative direction: of 28 leads
+it read 14 vendor pages, *4 confirmed* (=mistral.ai/pricing=, =aionlabs.ai/pricing=,
+=x.ai/pricing=, =chutes.ai/pricing=), *10 stated no free tier* and 14 gave nothing a
+static GET could read. The =mistral= "confirmation" is a list of EU countries, which is
+the same borderline reading =AI-REVIEW.org= already warns about for =durability= — so
+treat the four confirmations as "the page did not contradict the directory", not as
+proof a key will work.
+
+*Decision to make:* which leads enter =PROVIDERS= (this is task #48, still open: nothing
+was applied, =--discover-apply= was deliberately not passed). The shortlist is now
+*pollinations (2 generators, keyless) + llm7.io (keyless, concurrency-throttled)*, and
+the older keyless pair has *decayed*: =vlm.run/v1/models= answers =404= with an HTML app
+shell today and =api.unclose.ai= does not resolve, both of which the 2026-10-04
+measurement said were keyless — so do not fish those two.
+
+*Review:* =discovery_report.org= (the whole lead list, one =TODO= per find, with the
+claim link on the heading), =scripts/sync_config.py → DISCOVERY["sites"]= (the two added
+seeds and the five rejected ones, with the counts that decided it), and
+=scripts/discovery.py::campaign_end= for the signup-relative date rule.
+
+* NEXT Raise the gateway reload timeout from 15 s to 45 s — right fix, or retry?   :gateway:
+
+A discovery pass left =gateway not reloaded: timed out — run =docker exec gomodel
+/gomodel --reload=, and the sync continued as designed (the refusal is reported, never
+hidden). Retrying the same reload by hand while the box was idle answered in seconds, so
+this was the 15 s budget losing against a loaded Celeron (load average was ~6.4 during
+the pass, with a headless chromium render in it) and not a broken config.
+
+=sync_config.py → GATEWAY_RELOAD["timeout"]= is now 45.
+
+*Decision to make:* a bigger number is the lazy fix; the other answer is one automatic
+retry on timeout, which costs nothing on a healthy machine and saves a stale gateway on a
+slow one. Say which you prefer and it is a small change in =sync.py::reload_gateway=.
+
+*Review:* =scripts/sync.py= (=DEFAULT_RELOAD=, =reload_settings=, =reload_gateway=) and
+=scripts/test_sync.py::TestGatewayReload=, which stubs the socket and so cannot see a
+timeout change — the registry value is the thing being trusted here.
+
+
 * NEXT Review the container-leg warning — warn, or refuse the write?              :agents:bug:
 
 =run_agents= now prints one =⚠️= per agent when a leg of its write cannot reach the
