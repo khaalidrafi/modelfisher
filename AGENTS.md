@@ -769,6 +769,36 @@ Division of labour (TypeSafe's documented pattern — code locates, Jev only jud
 
 Seed sources: `DISCOVERY = {"sites": [...], "driver": "chromium", "click": None}` in `sync_config.py` (daily-refreshed "free LLM API" directories). Add or remove pages there; `driver`/`click` are optional and only override what `--discover-driver`/`--discover-click` would otherwise pick.
 
+**A seed is worth its fetch only if the parser can use what it prints**, so measure
+before adding (2026-10-07, five seeds live, four candidates rejected on the record in
+the registry comment): `extract_api_urls()` needs a literal endpoint-shaped URL
+(`/v1`, `/api/…`, `/chat/completions`) inside the *static* bytes, and `campaign_end()`
+needs a date beside a deadline word. `lmspeed.net/free` has 300 table cells and *no*
+provider endpoint — every lead of a seed like that dies at the "endpoint chosen" bar,
+which is a wasted fetch, not a finding. A client-side table (a GitHub Pages widget, a
+Next.js shell) reads as 0 endpoints for the same reason. The two that were added score
+**44 blocks each naming an endpoint** (`nejib1/Free-LLM`) and **dated offers in the exact
+shape the code reads** (`mvalentsev/awesome-free-ai-coding`: `(until 2026-10-13)`; its 84
+`verified 2026-10-05` stamps are the negative case the deadline-word guard correctly
+ignores). Measure with `discovery.dedupe_sections(discovery.source_blocks(url, text))`
+and note the argument order — `source_blocks(site, text)`, and passing them the other way
+round returns 0 blocks, which looks like a dead seed and is not one.
+
+**A measured pass, and the number the report does not give you** (2026-10-07, five seeds,
+`--discover-verify --discover-agent --discover-official` host-side so the Org file landed
+where a person can read it): 28 leads accepted, **12 serve a model list with no
+credential**, and of those 12 **exactly one answers a chat call keyless** —
+`gen.pollinations.ai`, and only for 2 of its 306 ids (both `-free` community generators;
+`openai/gpt-5.4-nano` and even `community/…muse-glimmer-30b:free` answer `401 A valid API
+key is required`). `verified: True` means *the listing is public*, never *the tier is
+free* — the same split `keyless` had to learn the hard way, so ask the host with one real
+`/chat/completions` call before declaring a `"keyless": True` entry. The vendor tier read
+14 of 28 pages: 4 "confirmed", 10 stated no free tier, 14 gave nothing — and a
+confirmation can be a list of EU countries, which is the borderline-`durability` lesson
+again. Keyless hosts decay: `vlm.run/v1/models` now answers `404` with an HTML app shell
+and `api.unclose.ai` does not resolve, both of which the 2026-10-04 measurement called
+keyless.
+
 **The job stops at the lead.** Discovery's deliverable is a *found campaign*, not a configured provider: signing up for the free account and adding the provider entry is the user's job. So every accepted find carries the human half of the story, pulled deterministically out of the page text (never re-invented by the model) — `signup_links` (anchor/href pairs whose label or URL looks like a signup/console/`claim` page — a one-time grant sits behind `/claim` as often as `/signup` — endpoint excluded), `offer` (the page's own free-tier sentence), `models` (model names named in the block) — plus generated `Steps:` naming the exact `export {PROVIDER_UPPER}_API_KEY=...` variable and the exact `PROVIDERS` line to paste into `sync_config.py`. `--discover-apply` is the opt-in that skips past that boundary and registers the find itself; it is never implied. **And it asks first**: `choose_candidates()` numbers every lead with its verification state, quoted offer and provenance, then adds only what the user names (`1,3`, `all`, or nothing). A bare Enter adds **nothing** — the safe default, because a chosen lead is merged into every later sync. Without a tty (CI, a pipe, `--dry-run`) it cannot ask, so it keeps the old bulk behaviour; `_interactive_stdin()` is the single switch. The report still lists every lead found, chosen or not, with `selected` marking the ones adopted.
 
 Outputs (all reviewable, none required):
