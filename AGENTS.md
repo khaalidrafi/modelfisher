@@ -574,16 +574,18 @@ Both flags can be combined: metadata filters first, then brute-force fills in an
 
 - **`free`** — global VM aggregating all free chat models from all providers.
 - **`<provider>`** — per-provider VM (e.g. `gemini`, `groq`). NO `-free` suffix.
-  These bare names **do** appear in a client's model list beside the real
-  `provider/model` ids, and that is the design: a client can then point at a whole
-  provider. It is also what a person reads as "goose is showing me provider names
-  instead of models", so before doubting the list ask the gateway. Measured
-  2026-10-07 on the live config: of 124 Goose entries, 34 are bare and every one is
-  a virtual model in `config.yaml` — `groq` answered **200** (`qwen/qwen3.8-27b`) —
-  and the only entry absent from `/v1/models` is `openrouter/free`, which is a
-  built-in router alias rather than a VM and answers **200** anyway. So an *unlisted*
-  name is not a dead one; a name that used to be a VM and is in no current config is
-  the actual symptom, and that is the stale-leg bug above.
+  The gateway serves these bare names, and `agents.py` writes them into a client's
+  model list **only for a client that has not opted out** — Goose carries
+  `"model_names_only": True`, so its picker holds `provider/model` ids plus the pools
+  whose name cannot be mistaken for a model (`free`, `multimodal`, `aa-*`), while
+  Qoder/OpenCode/MiniMax still get the per-provider aliases. Both facts were measured
+  on the live gateway, because the complaint "goose is showing me provider names
+  instead of models" is about the *list*, not the routing: `groq` and `gemini` answer
+  **200** either way (2026-10-07, after the flag: `gemini` → 200 with `gemini` gone
+  from Goose's file). And the only entry absent from `/v1/models` is
+  `openrouter/free`, a built-in router alias rather than a VM, which answers **200**
+  anyway. So an *unlisted* name is not a dead one; a name that used to be a VM and is
+  in no current config is the actual symptom, and that is the stale-leg bug above.
 - **Cross-provider VMs** — marked with `[cross-provider]` in description. Built by normalizing model IDs (strip provider prefix, `:free`/`-free` suffixes, keep alphanumeric). Models present in ≥2 providers get a cross-provider VM. **A normalized family name can collide with a VM another builder owns, so `AGGREGATE_VM_SOURCES` (`free`, `multimodal`, `openrouter-stealth`) plus the declared provider names are never family pools** — and the marker sweep cannot delete them, so a `--cross-only` run on a config the old builder already damaged does not vanish the pool. Measured 2026-10-04: `kilo-auto/free` and `openrouter/free` both normalize to `free`, so two providers made the family `free`, and it *took over* the aggregate VM — 68 free chat targets replaced by 3 router targets, `[cross-provider]` stamped on the description, every client pointed at `free` left with three models. `put_in_free_vm()` (the one writer of `free`) reclaims the description, so the damage heals on the next provider sync.
 - **Benchmark VMs** — e.g. `aa-intelligence`, `aa-coding`. Strategy: `failover`.
 - **Image pools** — every pool above has an `<name>-image` sibling holding that pool's providers' generators (`free-image`, `gemini-image`, `multimodal-image`, `aa-coding-image`, and the family pools `gemini-3-pro-image-image`). A generator may **only** be named in a pool whose name ends in `-image`; strategy is always `round_robin`, because the images endpoint has no failover. See "Image-generation models".
@@ -1113,12 +1115,30 @@ One script for all agent/client configs. Which agents get synced is configured v
 ```python
 AGENTS = {
     "opencode": {},                                # → ~/.config/opencode/opencode.jsonc
-    "goose": {"set_default": True},                # → ~/.config/goose/custom_providers/gomodel.json
+    "goose": {"set_default": True, "model_names_only": True},  # → ~/.config/goose/custom_providers/gomodel.json
     "qoder": {"dotfiles": False},                  # → ~/.qoder/settings.json (ONE key in it)
 }
 ```
 
-Goose options: `set_default` (bool), `default_model` (str), `store_secret` (bool, default True — stores `GOMODEL_MASTER_KEY` in goose's secrets.yaml from env or the project `.env`). Per-agent `output` (path) overrides the default.
+Goose options: `set_default` (bool), `default_model` (str), `store_secret` (bool, default True — stores `GOMODEL_MASTER_KEY` in goose's secrets.yaml from env or the project `.env`), `model_names_only` (bool — drop pools whose *name* reads like a model, see below). Per-agent `output` (path) overrides the default.
+
+**`"model_names_only": True` (goose today) is the fix for "Goose keeps showing provider
+names instead of models".** Measured on the live file: 33 of its 126 entries were bare
+pool names — 8 per-provider VMs (`kilo`, `groq`, `openrouter`…) and 15
+`[cross-provider]` family pools (`nemotron-3-ultra-550b-a55b`, `gemma-4-26b-a4b-it`,
+`laguna-s-2.1`, …). A family pool is *named after a model*, so it is indistinguishable
+from the real `kilo/nvidia/nemotron-3-ultra-550b-a55b:free` beside it in a picker; that
+is what the complaint meant, and the previous answer ("bare names are virtual models by
+design, all 34 exist in config.yaml") was true but not the problem. `vm_reads_like_a_model()`
+drops exactly those two kinds, so a person is left with `provider/model` ids plus the
+pools nobody mistakes for a model (`free`, `multimodal`, `aa-*`, `arena-webdev*`) — and
+those stay because `default_model: free` is one of them, so dropping all pools would
+break the config the same run writes. After the fix: **101 entries, 8 bare names, zero
+names the gateway does not serve**, both write legs byte-identical, and `free`/`gemini`
+re-measured `200` — a dropped *alias* is still callable in the gateway (`gemini` → 200),
+the flag only removes it from the client's list. `scripts/test_sync.py::TestGooseModelNamesOnly`
+(7 tests) is the spec, including "an absent `agent` never loses a pool" and the other
+agents being unchanged.
 
 **Qoder has no provider file of its own**: its custom providers live inside `~/.qoder/settings.json` under `providers.<id>`, beside the user's own settings (`permissions`, `mcpServers`, `model.name`, a hand-added provider). So `sync_qoder` loads the file, owns exactly ONE key (`QODER_PROVIDER_ID`, plus any older key whose `baseUrl` is the gateway) and rewrites nothing else — verified live: the user's tokenharbor provider and every other block survived.
 Its `apiKey` is stored **literally** (Qoder has no `{env:VAR}` indirection — its own provider holds a literal key), which is why its AGENTS entry carries `"dotfiles": False`: a redirected copy would commit a live gateway key into the dotfiles git repo.

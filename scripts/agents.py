@@ -430,6 +430,27 @@ def sync_opencode(config: dict, output_path: Path,
 # Goose agent
 # --------------------------------------------------------------------------- #
 
+def vm_reads_like_a_model(vm: Dict[str, Any], config: dict) -> bool:
+    """Whether this pool's name is indistinguishable from a model id to a reader.
+
+    Two kinds of virtual model are named after a *thing that already exists as a
+    name in the list*: a provider (the per-provider VM `kilo`, `groq`, ...) and a
+    model family (the `[cross-provider]` pools `nemotron-3-ultra-550b-a55b`,
+    `gemma-4-26b-a4b-it`, ...). A person opening a client's model picker cannot
+    tell those from real models, which is what "it shows provider names instead of
+    models" means: 33 of 126 Goose entries were such pools, one third of the list.
+
+    The pools that read as pools — `free`, `multimodal`, the benchmark `aa-*` and
+    `arena-webdev*` ones — stay, because a client's default model is one of them
+    (Goose is configured with `model: free`), and their names promise a pool
+    rather than a model.
+    """
+    source = str(vm.get("source", ""))
+    if source in (config.get("providers") or {}):
+        return True
+    return "[cross-provider]" in str(vm.get("description", ""))
+
+
 def collect_model_ids(config: dict,
                       agent: Optional[str] = None) -> List[str]:
     """All callable model ids: real provider models + virtual models.
@@ -444,6 +465,13 @@ def collect_model_ids(config: dict,
     through the gateway into its own `opencode` VM) is NOT: the gateway serves
     it, which is the whole reason the pool exists.
 
+    `"model_names_only": True` on an AGENTS entry drops the pools whose *name*
+    reads like a model (see vm_reads_like_a_model): the per-provider VM and the
+    `[cross-provider]` family pools. Their models stay in the list under their own
+    `provider/model` ids, and the pools the reader cannot mistake — `free`,
+    `multimodal`, the benchmark ones — stay, because a client's configured default
+    is usually one of those. Goose carries the flag; the other clients are unchanged.
+
     So are image-generation models and every `-image` pool: a chat client sends
     /v1/chat/completions, and GoModel routes a generator on /v1/images/generations
     only, so naming one here is a list whose first call fails. (`-image` is a
@@ -453,6 +481,9 @@ def collect_model_ids(config: dict,
     """
     models: List[str] = []
     seen = set()
+    # Read at call time, so a test (or a per-run experiment) that swaps AGENTS
+    # changes the answer without an import dance.
+    names_only = bool((AGENTS.get(agent or "") or {}).get("model_names_only"))
 
     for prov_name, prov in config.get("providers", {}).items():
         if not isinstance(prov, dict) or is_client_excluded(prov_name):
@@ -479,6 +510,8 @@ def collect_model_ids(config: dict,
         if not client_may_offer(source, agent):
             continue
         if str(source).endswith(IMAGE_SUFFIX):
+            continue
+        if names_only and vm_reads_like_a_model(vm, config):
             continue
         seen.add(source)
         models.append(source)
