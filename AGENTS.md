@@ -234,13 +234,28 @@ is a fact about an *offer* that no listing response can be inferred from:
   `put_in_free_vm()` is the one helper that writes `free`, so all three sync flows
   (hardcoded, no-probe, probed) apply the flag identically.
 
-Three predicates, three questions — do not collapse them:
+Four predicates, four questions — do not collapse them:
 
 | Predicate | Question | OpenCode today |
 |---|---|---|
 | `is_vm_excluded()` | may this be named in an aggregate pool? | True → isolated in its own VM |
-| `is_client_excluded()` | may any chat client be offered it? | False → the `opencode` VM **is** written into every client's model list |
+| `is_client_excluded()` | may any chat client be offered it? | False → callable through the gateway at all |
+| `client_may_offer(name, agent)` | may *this* client name it? | `"client_agents": ["opencode"]` → Goose/Qoder never see `opencode/*` |
 | `is_no_probe()` | should the listing be trusted over a probe? | True (`free_suffix`) |
+
+- **`"client_agents"` is the fourth question, and `is_client_excluded()` cannot ask
+  it.** `is_client_excluded()` is about *any* client, so Zen passes — the gateway
+  really does serve `opencode/*` — while upstream confines that free tier to the
+  OpenCode client ("OpenCode's free tier can only be used from within OpenCode",
+  measured as a 403 on 6 of 7 caught ids). Naming it in Goose or Qoder is therefore
+  a list whose every first call fails. `client_may_offer()` answers per-client: no
+  `client_agents` key means no restriction (every older entry behaves as before), and
+  **an absent `agent` argument refuses a restricted provider**, so a caller that
+  forgets to say who is asking cannot re-open the leak. It is applied at the three
+  places a model list is built (`collect_model_ids`, `build_gomodel_provider`, and
+  the Goose list), each of which now takes the agent name. Measured after the fix:
+  OpenCode's two configs carry 134 models and Goose/Qoder carry 124 — the 10-model
+  difference is exactly Zen's scoped ids, and no `opencode` name remains in either.
 
 - **OpenRouter stays in code** (`NO_PROBE_PROVIDERS = {"openrouter"}`): its free
   test is a *price* check (`:free`, or a zero prompt+completion) that `filter_chat`
@@ -559,6 +574,16 @@ Both flags can be combined: metadata filters first, then brute-force fills in an
 
 - **`free`** — global VM aggregating all free chat models from all providers.
 - **`<provider>`** — per-provider VM (e.g. `gemini`, `groq`). NO `-free` suffix.
+  These bare names **do** appear in a client's model list beside the real
+  `provider/model` ids, and that is the design: a client can then point at a whole
+  provider. It is also what a person reads as "goose is showing me provider names
+  instead of models", so before doubting the list ask the gateway. Measured
+  2026-10-07 on the live config: of 124 Goose entries, 34 are bare and every one is
+  a virtual model in `config.yaml` — `groq` answered **200** (`qwen/qwen3.8-27b`) —
+  and the only entry absent from `/v1/models` is `openrouter/free`, which is a
+  built-in router alias rather than a VM and answers **200** anyway. So an *unlisted*
+  name is not a dead one; a name that used to be a VM and is in no current config is
+  the actual symptom, and that is the stale-leg bug above.
 - **Cross-provider VMs** — marked with `[cross-provider]` in description. Built by normalizing model IDs (strip provider prefix, `:free`/`-free` suffixes, keep alphanumeric). Models present in ≥2 providers get a cross-provider VM. **A normalized family name can collide with a VM another builder owns, so `AGGREGATE_VM_SOURCES` (`free`, `multimodal`, `openrouter-stealth`) plus the declared provider names are never family pools** — and the marker sweep cannot delete them, so a `--cross-only` run on a config the old builder already damaged does not vanish the pool. Measured 2026-10-04: `kilo-auto/free` and `openrouter/free` both normalize to `free`, so two providers made the family `free`, and it *took over* the aggregate VM — 68 free chat targets replaced by 3 router targets, `[cross-provider]` stamped on the description, every client pointed at `free` left with three models. `put_in_free_vm()` (the one writer of `free`) reclaims the description, so the damage heals on the next provider sync.
 - **Benchmark VMs** — e.g. `aa-intelligence`, `aa-coding`. Strategy: `failover`.
 - **Image pools** — every pool above has an `<name>-image` sibling holding that pool's providers' generators (`free-image`, `gemini-image`, `multimodal-image`, `aa-coding-image`, and the family pools `gemini-3-pro-image-image`). A generator may **only** be named in a pool whose name ends in `-image`; strategy is always `round_robin`, because the images endpoint has no failover. See "Image-generation models".
@@ -1073,6 +1098,29 @@ Its `apiKey` is stored **literally** (Qoder has no `{env:VAR}` indirection — i
 **An existing config that does not parse is backed up and then REFUSED — never rebuilt.** `load_json` returns `None` for that, and `_backup_if_unparsed()` returns the `Path` of the copy it wrote (`None` when there was nothing to lose: no file, or a file with no bytes — a 0-byte file is still written through). `sync_opencode` and `sync_qoder` raise `RuntimeError` on it, naming the backup and "Fix the JSON and re-run"; `run_agents` reports the agent as `❌ …` and continues with the others, so one broken file never breaks a sync. Measured, which is why the rule exists: one stray newline inside a generated model's `"id"` key — an accidental keystroke in Emacs — made the dotfiles `opencode.jsonc` invalid JSON, and the rebuild wrote a file holding only `$schema` and the gomodel block. `instructions`, `model`, `small_model`, `snapshot`, `watcher`, `compaction` and `enabled_providers` were all gone; recoverable from the `.bak`, and only recoverable there. The same guard on the YAML side is `set_default_model()`, which refuses a file that is not readable YAML or not a mapping (an empty file is `{}` — nothing to protect).
 
 `_strip_jsonc` (load_json) is stricter than it looks: it must never touch string contents. A JSONC file whose list/object **closes right after a string** (`["a", "b"]`, `{"k": 1, "s": "v"}`) used to lose that string's closing quote to the trailing-comma strip, so `load_json` returned `None` and — before the refusal above — the sync silently rebuilt the client config from scratch. `TestLoadJson.test_string_as_last_array_item` is that regression, and `_backup_if_unparsed` copies the source file's mode onto the backup (these configs hold API keys and are normally 0600).
+
+**A container run cannot write the host's `~/.config`, and now says so.** Inside
+`docker compose run` `HOME` is `/root`, so the "original" leg of a dual-write is
+`/root/.config/...` — a path in the container's own filesystem, deleted by `--rm` —
+while `DOTFILES` is `/dotfiles`, a bind of the **host** dotfiles dir
+(docker-compose.yml), so that leg does land on the host. The two legs of one write are
+therefore not equivalent, and `leg_reaches_the_host()` is the one predicate that knows
+it, reading `HOST_VISIBLE_PREFIXES` (`sync_config.py`) — the prefixes compose really
+binds: `/dotfiles` and `/app/config`. **`/app` itself is baked into the image, not
+mounted**, so naming it would be the same false promise the `discovery_report.org`
+path already made. Measured 2026-10-07, this is how the live Goose config fell a whole
+generation behind its dotfiles twin: **10 model names no longer served** (`gemini/
+gemini-3.6-flash`, `gemma-4-31b-it`, `kilo/qwen/qwen3.8-27b:free`,
+`openrouter/stealth/space-bunny-alpha`, the bare VM `gemma-4-31b-it`…) while every run
+in between had printed its own `✅ goose: /root/.config/... (N models)` for the
+evaporating path — two success lines that meant different things. So `run_agents` writes
+both legs and then prints one `⚠️` per agent naming the leg that did **not** reach the
+host and the host-side command that fixes it (`uv run llmfisher agents`). A
+single-destination agent has the same trap without a second leg to compare against —
+`qoder` carries `"dotfiles": False`, so a container run updates only
+`/root/.qoder/settings.json` and leaves the host's real `settings.json` stale in
+silence; the warning covers it too. `scripts/test_sync.py::TestDotfilesRedirect` pins
+both the mounted and container-local answers and the warning for one-leg agents.
 
 ```bash
 uv run python scripts/agents.py                    # sync all configured agents

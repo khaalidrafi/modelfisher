@@ -40,7 +40,8 @@ import yaml
 from providers import (is_client_excluded, is_image_model, is_client_only,
                        client_may_offer,
                        is_systemone_model, IMAGE_SUFFIX)
-from sync_config import AGENTS, DOTFILES_DIR, WRITE_ORIGINAL_DIRS
+from sync_config import (AGENTS, DOTFILES_DIR, WRITE_ORIGINAL_DIRS,
+                         HOST_VISIBLE_PREFIXES)
 from sync import load_config, rule, C
 
 # --------------------------------------------------------------------------- #
@@ -983,6 +984,35 @@ def resolve_output(path: Path) -> Path:
     return path
 
 
+def in_container() -> bool:
+    """Whether this process is inside a container rather than on the host.
+
+    Its own function so a test can state the answer instead of patching
+    Path.exists, which pathlib shares with every file check in the syncer.
+    """
+    return Path("/.dockerenv").exists()
+
+
+def leg_reaches_the_host(path: Path) -> bool:
+    """Whether a write to this path survives the run for a person to read.
+
+    Inside `docker compose run` HOME is /root, so a `~/.config/...` write lands in
+    the container's own filesystem and dies with `--rm`. Only the prefixes compose
+    really binds arrive on the host — HOST_VISIBLE_PREFIXES in sync_config.py, kept
+    in step with the `volumes:` list there (/dotfiles, and /app/config; note that
+    /app itself is BAKED into the image, so a write under it is not on the host).
+    Measured 2026-10-07: this is how the live goose config fell a whole generation
+    behind its dotfiles twin (10 model names no longer served) while every run in
+    between printed `✅ goose: ... (N models)` for the evaporating leg. A
+    single-leg agent has the same trap — `qoder` opts out of the redirect, so a
+    container run updates only /root/.qoder/settings.json and leaves the host's
+    real settings.json stale with nothing printed at all.
+    """
+    if not in_container():
+        return True
+    return str(path).startswith(HOST_VISIBLE_PREFIXES)
+
+
 def run_agents(config: dict, selected: Optional[List[str]] = None,
                dry_run: bool = False) -> Dict[str, str]:
     """Sync all (or selected) configured agents. Returns {agent: summary}.
@@ -1041,6 +1071,18 @@ def run_agents(config: dict, selected: Optional[List[str]] = None,
                 print(f"  ❌ {name}: {e}{hint}")
             except Exception as e:  # never let one broken agent crash the sync
                 print(f"  ❌ {name}: {type(e).__name__}: {e}")
+
+        lost = [out for out in outputs if not leg_reaches_the_host(out)]
+        if lost and not dry_run:
+            # Say which leg a person can actually open, and how to write the one
+            # this run could not reach — not one ✅ per path that means two things.
+            reached = [str(o) for o in outputs if leg_reaches_the_host(o)]
+            where = (f"Only {reached[0]} reached the host" if reached
+                     else "Nothing from this run reached the host")
+            print(f"  ⚠️  {name}: this run is inside a container, so"
+                  f" {', '.join(str(o) for o in lost)} is a container-local path"
+                  f" that dies with --rm. {where} — refresh the client's own"
+                  f" config with a host-side `uv run llmfisher agents`.")
     return results
 
 

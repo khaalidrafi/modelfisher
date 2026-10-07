@@ -6,6 +6,35 @@ Working notes on the changes the agent made in the sessions around 2026-10-04.
 Each entry says what to look at, which commit holds it, and what the agent could
 not decide on your behalf. Read the heading first; the body is the evidence.
 
+* NEXT Review the container-leg warning — warn, or refuse the write?              :agents:bug:
+
+=run_agents= now prints one =⚠️= per agent when a leg of its write cannot reach the
+host, because inside =docker compose run= =HOME= is =/root= and only
+=HOST_VISIBLE_PREFIXES= (/dotfiles, /app/config) are binds — =/app= itself is baked
+into the image. Measured 2026-10-07, the bug this closes: the live Goose config held
+*10 model names no longer served* (e.g. =gemini/gemini-3.8-flash=, the bare
+=gemma-4-31b-it=, =openrouter/stealth/space-bunny-alpha=) while its =$DOTFILES= twin was
+current — and every container run in between had printed =✅ goose:
+/root/.config/... (124 models)=, a success line about a file that =--rm= deletes.
+
+Two claims to check before trusting the fix:
+
+  - =leg_reaches_the_host()= answers from the registry, so it is only as true as the
+    =volumes:= list in =docker-compose.yml=. If you bind more of the host, name it
+    there or the warning goes quiet on a path that still evaporates.
+  - The single-leg case (=qoder= carries ="dotfiles": False=) is the one the original
+    pair-based test would have missed; =test_a_single_leg_agent_warns_too= is what
+    keeps it honest.
+
+*Decision to make:* today the run writes both legs and warns. The alternative is to
+/refuse/ the container-local write — no file created, one clear line instead — which
+is tidier but loses a legitimate use: an operator running llmfisher as a persistent
+container whose home /is/ a volume. Say which you want and it is a five-line change.
+
+*Review:* =scripts/agents.py= (=in_container=, =leg_reaches_the_host=, the block at the
+end of =run_agents=), =scripts/sync_config.py= (=HOST_VISIBLE_PREFIXES=) and
+=scripts/test_sync.py::TestDotfilesRedirect=.
+
 * NEXT Settle the Hy Image campaign date                                    :gmi:
 DEADLINE: <2026-10-08 Thu>
 
