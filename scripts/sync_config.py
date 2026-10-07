@@ -482,6 +482,31 @@ DISCOVERY = {
         # carrying a docs/signup link the reader tier can follow — the richest of
         # the three seeds for prose, and the only one that names per-country hosts.
         "https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/README.md",
+        # Measured (2026-10-07): 70,917 bytes, 10 headings, 30 table rows, 258
+        # URL-shaped strings that `extract_api_urls` can read — including full
+        # chat-completions endpoints (`https://api.kilo.ai/api/gateway/chat/completions`)
+        # and key pages (`app.requesty.ai/api-keys`). The reason it is worth its
+        # fetch: it prints expiry next to a deadline word, which is exactly what
+        # `campaign_end()` requires — "(until 2026-10-13)", "(until 2026-10-09)",
+        # "free for as long as the experiment runs", "$25 signup credit, for a
+        # limited time". Its 84 "verified 2026-10-05" stamps are the negative case
+        # the guard must ignore (a date with no deadline word is not a deadline).
+        # The list re-verifies its rows twice a week, so the rows age slowly.
+        "https://raw.githubusercontent.com/mvalentsev/awesome-free-ai-coding/main/README.md",
+        # Measured: 25,881 bytes, 21 headings, 107 table rows, 75 endpoint URLs —
+        # the highest endpoint-per-byte ratio of the seeds, and the only one naming
+        # gateways outside the usual vendors (`https://ai-gateway.vercel.sh/v1`,
+        # `https://api.aionlabs.ai/v1`, `https://api-inference.modelscope.cn/v1`).
+        # Dated campaigns are rarer here, so it fishes for breadth, not for expiry.
+        "https://raw.githubusercontent.com/nejib1/Free-LLM/main/README.md",
+        # Rejected after measuring, so the choice is on the record and nobody
+        # re-adds them: `lmspeed.net/free` (300 table cells but 6 external links
+        # and no provider endpoint — every lead would die at the "endpoint chosen"
+        # bar), `Ner-Kun/Table_LLM_providers` (README is a 1 KB stub; the rendered
+        # table is built client-side, 0 api-ish URLs in the static HTML),
+        # `wotai.co/blog/best-free-llm-apis` (a Next.js shell, same reason), and
+        # `openrouter.ai/blog/tutorials/free-llm-apis-compared` (names only
+        # vendors this registry already has).
     ],
     "driver": "chromium",
     "click": None,
