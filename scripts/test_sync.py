@@ -4339,5 +4339,97 @@ class TestSyncMinimaxCode:
         assert AGENTS["minimax"].get("dotfiles") is False
 
 
+
+class TestGooseModelNamesOnly:
+    """`"model_names_only": True` — the answer to "Goose shows provider names,
+    not models" (33 of its 126 entries were pools named like models).
+
+    The rule is about the NAME, not the kind: a per-provider VM (`kilo`) and a
+    `[cross-provider]` family pool (`nemotron-3-ultra-550b-a55b`) cannot be told
+    from a real model by a person reading a picker, while `free`, `multimodal`
+    and `aa-coding` cannot be mistaken for one either — and the client's default
+    model is one of those, so dropping them all would break the config it wrote.
+    """
+
+    @pytest.fixture
+    def pool_config(self):
+        return {
+            "providers": {"kilo": {"models": [{"id": "poolside/laguna-xs-2.1:free"}]},
+                          "groq": {"models": [{"id": "llama-3.1-8b"}]}},
+            "virtual_models": [
+                {"source": "free", "description": "all free chat models",
+                 "targets": [{"model": "groq/llama-3.1-8b"}]},
+                {"source": "multimodal", "description": "image input",
+                 "targets": [{"model": "groq/llama-3.1-8b"}]},
+                {"source": "aa-coding", "description": "AA coding index",
+                 "targets": [{"model": "groq/llama-3.1-8b"}]},
+                {"source": "kilo", "description": "kilo models",
+                 "targets": [{"model": "kilo/poolside/laguna-xs-2.1:free"}]},
+                {"source": "nemotron-3-ultra-550b-a55b",
+                 "description": "[cross-provider] nemotron-3-ultra-550b-a55b across kilo, openrouter",
+                 "targets": [{"model": "kilo/nvidia/nemotron-3-ultra-550b-a55b:free"}]},
+                {"source": "free-image", "description": "free — image-generation models",
+                 "targets": [{"model": "kilo/x"}]},
+            ],
+        }
+
+    def test_the_registry_opts_goose_in_and_nobody_else(self):
+        from sync_config import AGENTS
+        assert AGENTS["goose"].get("model_names_only") is True
+        for other in ("opencode", "qoder", "minimax"):
+            assert not AGENTS.get(other, {}).get("model_names_only")
+
+    def test_a_pool_named_like_a_model_is_dropped_for_goose(self, pool_config,
+                                                             monkeypatch):
+        from agents import collect_model_ids
+        monkeypatch.setattr("agents.AGENTS", {"goose": {"model_names_only": True}})
+        ids = collect_model_ids(pool_config, "goose")
+        assert "kilo" not in ids
+        assert "nemotron-3-ultra-550b-a55b" not in ids
+        # ...and its models are still there under their own ids, so nothing is lost
+        assert "kilo/poolside/laguna-xs-2.1:free" in ids
+
+    def test_a_pool_named_like_a_pool_survives(self, pool_config, monkeypatch):
+        """`free` is Goose's configured default; the flag must not eat it."""
+        from agents import collect_model_ids
+        monkeypatch.setattr("agents.AGENTS", {"goose": {"model_names_only": True}})
+        ids = collect_model_ids(pool_config, "goose")
+        assert {"free", "multimodal", "aa-coding"} <= set(ids)
+
+    def test_an_agent_without_the_flag_is_unchanged(self, pool_config, monkeypatch):
+        from agents import collect_model_ids
+        monkeypatch.setattr("agents.AGENTS", {"qoder": {}})
+        ids = collect_model_ids(pool_config, "qoder")
+        assert "kilo" in ids and "nemotron-3-ultra-550b-a55b" in ids
+
+    def test_an_absent_agent_never_loses_a_pool(self, pool_config, monkeypatch):
+        """No agent named means no registry opt-out, i.e. the older behaviour."""
+        from agents import collect_model_ids
+        monkeypatch.setattr("agents.AGENTS", {"goose": {"model_names_only": True}})
+        ids = collect_model_ids(pool_config, None)
+        assert "kilo" in ids
+
+    def test_the_predicate_reads_name_not_kind(self, pool_config):
+        from agents import vm_reads_like_a_model
+        vms = {v["source"]: v for v in pool_config["virtual_models"]}
+        assert vm_reads_like_a_model(vms["kilo"], pool_config) is True
+        assert vm_reads_like_a_model(vms["nemotron-3-ultra-550b-a55b"],
+                                    pool_config) is True
+        assert vm_reads_like_a_model(vms["free"], pool_config) is False
+        assert vm_reads_like_a_model(vms["aa-coding"], pool_config) is False
+
+    def test_goose_config_holds_no_bare_provider_name(self, gomodel_config,
+                                                      tmp_path, monkeypatch):
+        """End to end: what the file Goose reads actually says."""
+        from agents import sync_goose
+        monkeypatch.setattr("agents.GOOSE_CONFIG", tmp_path / "goose_config.yaml")
+        monkeypatch.setattr("agents.AGENTS", {"goose": {"model_names_only": True,
+                                                        "store_secret": False}})
+        out = tmp_path / "gomodel.json"
+        sync_goose(gomodel_config, out, {"store_secret": False})
+        names = [m["name"] for m in json.loads(out.read_text())["models"]]
+        assert names == ["groq/m1", "free"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -409,7 +409,16 @@ AGENTS = {
     # the same reason: that file used to be hand-written and owned by nobody, so it
     # offered goose a dead provider (tokenharbor), a forbidden one (opencode) and
     # missed two live ones (kilo, ollama-cloud). Let the sync own it.
-    "goose": {"set_default": True, "default_model": "free"},
+    # `model_names_only` is the answer to "Goose keeps showing provider names instead
+    # of models": 33 of its 126 entries were the per-provider VMs (`kilo`, `groq`) and
+    # the `[cross-provider]` family pools (`nemotron-3-ultra-550b-a55b`,
+    # `gemma-4-26b-a4b-it`), whose names are indistinguishable from a model id in a
+    # picker. Those pools stay callable in the gateway and their models stay in this
+    # list as `provider/model`; only the alias that reads like a model goes. `free`,
+    # `multimodal` and the benchmark pools remain, because `default_model` below is
+    # one of them and nobody reads `aa-coding` as a single model.
+    "goose": {"set_default": True, "default_model": "free",
+              "model_names_only": True},
     # Qoder keeps its custom providers in ~/.qoder/settings.json, and that file
     # stores the key LITERALLY (its own tokenharbor provider does the same) — no
     # `{env:VAR}` indirection. So it must not be redirected into $DOTFILES, which
