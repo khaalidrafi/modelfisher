@@ -452,7 +452,12 @@ GATEWAY_RELOAD = {
     "socket": "/var/run/docker.sock",
     "container": "gomodel",
     "command": ["/gomodel", "--reload"],
-    "timeout": 15,
+    # Measured 2026-10-07: a discovery pass left `gateway not reloaded: timed
+    # out` at 15 s while the same reload answered in a few seconds once the box
+    # was idle. The reload never fails a sync, so the cost of a low number is a
+    # silently stale gateway — and this machine is a loaded Celeron, where a
+    # valid config can take longer to read than a fast one takes to refuse.
+    "timeout": 45,
 }
 
 # --------------------------------------------------------------------------- #
