@@ -3056,6 +3056,100 @@ class TestDotfilesRedirect:
         assert (tmp_path / "dotfiles" / ".config" / "opencode" / "opencode.jsonc").exists()
         assert not (tmp_path / "home" / ".config" / "opencode" / "opencode.jsonc").exists()
 
+    def test_a_container_run_warns_that_a_leg_dies_with_rm(self, gomodel_config,
+                                                           tmp_path, monkeypatch,
+                                                           capsys):
+        """Two ✅ lines are not one claim: inside a container one path evaporates.
+
+        Measured 2026-10-07: this is how the live goose config fell a whole
+        generation behind its dotfiles twin (10 model names no longer served) while
+        every run in between reported success for /root/.config/..., which `--rm`
+        takes away. So a container run has to say so and name the host-side command
+        that writes the leg it could not reach.
+        """
+        from agents import run_agents
+        monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))
+        monkeypatch.setattr("agents.DOTFILES_DIR", "$MY_DOTFILES")
+        monkeypatch.setattr("agents.WRITE_ORIGINAL_DIRS", True)
+        monkeypatch.setattr("agents.in_container", lambda: True)
+        container_home = (tmp_path / "containerhome" / ".config" / "goose"
+                          / "custom_providers" / "gomodel.json")
+        monkeypatch.setattr("agents.GOOSE_OUTPUT", container_home)
+        monkeypatch.setattr("agents.GOOSE_CONFIG",
+                            tmp_path / "containerhome" / ".config" / "goose" / "config.yaml")
+        monkeypatch.setattr("agents.AGENTS", {"goose": {"store_secret": False}})
+        run_agents(gomodel_config, selected=["goose"])
+        out = capsys.readouterr().out
+        assert "container-local" in out
+        assert "uv run llmfisher agents" in out
+        assert str(container_home) in out  # names the leg that did not arrive
+        # Both legs are still written — the warning is about who can read them.
+        assert (tmp_path / "dotfiles" / ".config" / "goose"
+                / "custom_providers" / "gomodel.json").exists()
+
+    def test_a_host_run_never_warns_about_where_a_leg_lands(self, monkeypatch,
+                                                           tmp_path):
+        """No /.dockerenv → both legs are real files on the machine in use."""
+        from agents import leg_reaches_the_host
+        monkeypatch.setattr("agents.in_container", lambda: False)
+        assert leg_reaches_the_host(tmp_path / ".config" / "gomodel.json") is True
+
+    def test_a_container_leg_on_a_mounted_path_does_reach_the_host(self, monkeypatch):
+        """/dotfiles and /app/config are compose binds of host dirs."""
+        from agents import leg_reaches_the_host
+        from pathlib import Path
+        monkeypatch.setattr("agents.in_container", lambda: True)
+        assert leg_reaches_the_host(Path("/dotfiles/.config/goose/gomodel.json")) is True
+        assert leg_reaches_the_host(Path("/app/config/config.yaml")) is True
+
+    def test_a_baked_image_path_is_not_a_host_path(self, monkeypatch):
+        """`/app` is COPY'd into the image, only /app/config is bound.
+
+        The same trap that made discovery_report.org unopenable: a printed path
+        inside the container that no person can ever read on the host.
+        """
+        from agents import leg_reaches_the_host
+        from pathlib import Path
+        monkeypatch.setattr("agents.in_container", lambda: True)
+        assert leg_reaches_the_host(Path("/app/discovery_report.org")) is False
+
+    def test_the_mount_list_comes_from_the_registry(self, monkeypatch):
+        """One place to tell the code about a new bind: HOST_VISIBLE_PREFIXES."""
+        from agents import leg_reaches_the_host
+        from pathlib import Path
+        monkeypatch.setattr("agents.in_container", lambda: True)
+        monkeypatch.setattr("agents.HOST_VISIBLE_PREFIXES", ("/dotfiles",))
+        assert leg_reaches_the_host(Path("/app/config/config.yaml")) is False
+        assert leg_reaches_the_host(Path("/dotfiles/.config/x.json")) is True
+
+    def test_a_container_leg_in_the_container_home_does_not_reach_it(self, monkeypatch):
+        """HOME is /root inside `docker compose run`; --rm takes the file with it."""
+        from agents import leg_reaches_the_host
+        from pathlib import Path
+        monkeypatch.setattr("agents.in_container", lambda: True)
+        assert leg_reaches_the_host(Path("/root/.config/goose/gomodel.json")) is False
+
+    def test_a_single_leg_agent_warns_too(self, gomodel_config, tmp_path, monkeypatch,
+                                         capsys):
+        """The same trap without a dual-write: qoder opts out of the redirect.
+
+        One destination means no second leg to compare against, so a pair-based
+        test would stay silent while the host's real ~/.qoder/settings.json goes
+        stale one container run at a time.
+        """
+        from agents import run_agents
+        monkeypatch.setattr("agents.in_container", lambda: True)
+        monkeypatch.setattr("agents.QODER_OUTPUT", tmp_path / "settings.json")
+        monkeypatch.setattr("agents.AGENTS", {"qoder": {"dotfiles": False}})
+        # The writer itself is another test's subject; here only the routing of the
+        # warning matters, so stub it rather than touch a real settings.json.
+        monkeypatch.setattr("agents.sync_qoder",
+                            lambda *a, **k: str(tmp_path / "settings.json")
+                            + " (1 models)")
+        run_agents(gomodel_config, selected=["qoder"])
+        out = capsys.readouterr().out
+        assert "container-local" in out and "uv run llmfisher agents" in out
+
     def test_per_agent_opt_out(self, gomodel_config, tmp_path, monkeypatch):
         """'dotfiles': False opts an agent out of the global redirect."""
         monkeypatch.setenv("MY_DOTFILES", str(tmp_path / "dotfiles"))

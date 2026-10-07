@@ -393,6 +393,15 @@ DOTFILES_DIR = "$DOTFILES"
 # to DOTFILES_DIR for instant availability without waiting for reconfigure.
 WRITE_ORIGINAL_DIRS = True
 
+# Path prefixes that a CONTAINER run can actually deliver to the host, as docker
+# compose binds them. Inside `docker compose run` HOME is /root, so ~/.config/...
+# is container-local and dies with --rm; only these prefixes survive. Keep it in
+# step with the `volumes:` list in docker-compose.yml (/dotfiles, and /app/config
+# for config.yaml — /app itself is baked into the image, so a write there is NOT
+# on the host). Used by agents.leg_reaches_the_host() to say which leg a person
+# can open after the run.
+HOST_VISIBLE_PREFIXES = ("/dotfiles", "/app/config")
+
 AGENTS = {
     "opencode": {},
     # `set_default` writes GOOSE_PROVIDER/GOOSE_MODEL into goose's config.yaml, and
