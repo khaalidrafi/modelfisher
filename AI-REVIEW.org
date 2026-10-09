@@ -6,6 +6,70 @@ Working notes on the changes the agent made in the sessions around 2026-10-04.
 Each entry says what to look at, which commit holds it, and what the agent could
 not decide on your behalf. Read the heading first; the body is the evidence.
 
+* NEXT Decide what a generator the gateway cannot serve is worth                  :images:
+<2026-10-09 Fri>
+
+*What changed.* An =-image= pool no longer fills from a name read. A generator is
+still *declared* in =providers.<name>.models= (allowlist mode checks the =model= field
+of an image body, so a route cannot work without it), but it is *pooled* only once
+=probe_cache.json= carries a fresh verdict that it drew a real picture through
+={gateway}/v1/images/generations=. The verdict is written by
+=providers.verify_image_models()=, which runs only under =--probe-images= — because a
+probe of a generator *is* a generation, and on a metered model that costs a picture.
+=scripts/test_image_models.py= (=TestImageVerificationGate=) is the spec; the old
+upstream-probe functions are asserted gone by
+=test_the_upstream_image_probes_are_gone=.
+
+*Measured, live, on this account* (=docker compose build= then
+=run --rm llmfisher --probe-images --image-gateway http://gomodel:8080 --ignore-cache=,
+2026-10-09): *19 draws, 0 pictures.*
+
+| answer                            | n  | whose fault     |
+|-----------------------------------+----+-----------------|
+| =400 No route for that URI=       | 10 | *GoModel's*     |
+| =429 check your plan and billing= |  8 | *the account's* |
+| =400 balance=0 required=107056=   |  1 | *the account's* |
+
+Who is at fault is the useful part: the 10 =No route= rows are cloudflare, where
+GoModel has *no Workers-AI image translation at all* — those generators may well draw
+on cloudflare, and this gateway can never forward them. The 8 =429= rows are gemini,
+whose body states =generate_content_free_tier_requests… limit: 0=: that is a paywall,
+not a spent day. Note what that means, because it is the whole finding — the *chat*
+rule this repo already follows ("a spent monthly quota keeps the model free and
+pooled", =is_period_quota_exhausted()=) would have kept all 8 of them. For an image
+pool that answer is not good enough; see decision 3 below.
+
+=config/config.yaml= after the run: *0 =-image= pools, 19 generators still declared.*
+And =gmi-image= — the one route that ever produced a picture here — expired
+2026-10-08 and was purged. So the honest bottom line, which is a fact about this
+gateway and not about the code: *there is currently no working free image route.*
+
+*What only you can decide.*
+
+1. *Keep declaring a generator the gateway cannot serve?* A cloudflare row is cheap
+   (a declared model, no pool, no call) and would start working the day GoModel adds
+   the translation. The alternative is a per-provider =image_endpoint: False= in
+   =sync_config.py= so the 10 never even reach =--list=. Nothing is wrong with either;
+   the current code chose "declare, do not pool" and it is reversible in one edit.
+2. *Should =--probe-images= be on by default?* It is opt-in now, which means a plain
+   =llmfisher sync= cannot tell you a pool rotted. A 30-day TTL
+   (=IMAGE_VERDICT_TTL_HOURS=) is also a guess: long enough that an ordinary run spends
+   nothing, short enough to notice a model that went paid. If you would rather hear
+   about it, say so and the flag can default on with a printed cost warning.
+3. *Is 8 Gemini =429= the same thing as the chat quota rule?* The chat path treats a
+   period-quota 429 as *free but spent* and keeps the model. Here the same status was
+   a paywall (=limit: 0=), and =is_period_quota_exhausted()= was deliberately *not*
+   consulted: for a pool with no failover, "free in principle" is not the question —
+   "can this draw now" is. Worth a second opinion, because it means the two paths
+   answer the same HTTP status differently on purpose.
+
+*One thing this session's run exposed, now fixed but worth a look:* GoModel wraps an
+upstream error as the =message= *string* of its own error object, so the provider's
+sentence is two JSON layers down. =providers.error_detail()= unwraps it; without it
+=llmfisher image --list= printed 200 characters of escaped JSON where it should have
+printed =No route for that URI=. A recorded refusal is also capped at 500 chars, which
+can cut that JSON in half, so =draw_once()= extracts the sentence *before* storing.
+
 * NEXT Choose which of the 28 discovered leads to eat                          :discovery:
 <2026-10-07 Wed>
 

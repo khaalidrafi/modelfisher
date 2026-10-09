@@ -410,6 +410,40 @@ def reload_after_write(args) -> None:
     reload_gateway()
 
 
+def image_probe_phase(config: dict, cache: dict, args, image_count: int) -> int:
+    """`--probe-images`: draw once at every unproven generator, then re-pool.
+
+    Runs AFTER `reload_after_write`, and the order is the point: a probe goes to
+    the gateway's own `/v1/images/generations`, and allowlist mode checks the
+    `model` field of that body against what the gateway has *read*. Ask before the
+    gateway knows, and a perfectly good generator answers "unsupported model" and
+    gets filed as broken.
+
+    New proofs change who is pooled, so when the pool count moved the config is
+    written and reloaded a second time. Returns the (possibly new) pooled count;
+    without `--probe-images` it only prints the "never drawn" line and changes
+    nothing, so every write path can call it unconditionally.
+    """
+    from providers import build_image_vms, verify_image_models
+
+    attempted, _passed = verify_image_models(config, cache, args)
+    if not attempted:
+        return image_count
+
+    count = build_image_vms(config, cache)
+    if count != image_count:
+        print(f"  {C.BOLD}Image-generation pools rebuilt:{C.RESET} {count} model(s) "
+              f"(was {image_count}) — every one of them drew a picture")
+        save_config(config, args.config, header_lines=[
+            "GoModel config.yaml",
+            f"Last auto-updated (image verification): {datetime.now().isoformat()}",
+            f"Image-generation pools: {count} model(s), each one proven by a draw",
+            "Auto-managed by sync.py",
+        ])
+        reload_after_write(args)
+    return count
+
+
 def ensure_virtual_models(config: dict) -> list:
     """Ensure config has a virtual_models list, return it."""
     if "virtual_models" not in config or not isinstance(config["virtual_models"], list):
@@ -486,6 +520,17 @@ Examples:
                    help="Metadata-based multimodal detection (now the DEFAULT — kept for backward compat)")
     p.add_argument("--probe-multimodal-all", action="store_true",
                    help="Brute-force probe EVERY working model with an image; fills gaps metadata missed")
+    p.add_argument("--probe-images", action="store_true",
+                   help="Verify every declared image model by ONE real draw through the "
+                        "gateway's /v1/images/generations. A probe of a generator IS a "
+                        "generation, so this spends the model's own quota and is never "
+                        "implicit: without it an `-image` pool holds only generators a "
+                        "previous --probe-images pass proved. Needs GOMODEL_MASTER_KEY; "
+                        "inside `docker compose run` also pass "
+                        "--image-gateway http://gomodel:8080.")
+    p.add_argument("--image-gateway", default=os.environ.get("GOMODEL_BASE_URL") or None,
+                   help="Gateway to draw through with --probe-images "
+                        "(default: $GOMODEL_BASE_URL, else http://localhost:8080)")
     p.add_argument("--no-benchmarks", action="store_true",
                    help="Skip benchmark sync after provider sync")
     p.add_argument("--no-agents", action="store_true",
@@ -548,6 +593,7 @@ def main() -> None:
         build_cross_provider_vms, purge_provider_references,
         remove_empty_providers, sync_provider,
         build_multimodal_vm, build_image_vms,
+        GOMODEL_KEY_ENV, DEFAULT_IMAGE_GATEWAY,
     )
     from benchmarks import run_benchmarks
     from agents import run_agents
@@ -556,6 +602,11 @@ def main() -> None:
     # An explicit --cache-file wins: it is also how a test keeps off the real
     # probe cache in the project root.
     args.cache_file = args.cache_file or DEFAULT_CACHE
+    # --probe-images draws through the *gateway*, so it needs the master key the
+    # clients use — read here rather than in providers.py, so no other phase of
+    # this run ever holds a credential it does not need.
+    args.image_key = os.environ.get(GOMODEL_KEY_ENV, "")
+    args.image_gateway = args.image_gateway or DEFAULT_IMAGE_GATEWAY
     # Enable detailed debug logging when --debug is requested.
     if args.debug:
         os.environ["LLMFISHER_DEBUG"] = "1"
@@ -625,7 +676,7 @@ def main() -> None:
         count = build_cross_provider_vms(config)
         # The `-image` siblings are rebuilt here too: this path rewrites the
         # cross-provider pools, and an image pool is derived from them.
-        image_count = build_image_vms(config)
+        image_count = build_image_vms(config, cache)
         if not args.dry_run:
             save_config(config, args.config, header_lines=[
                 "GoModel config.yaml",
@@ -637,6 +688,7 @@ def main() -> None:
         print(f"Cross-provider VMs: {count}")
         print(f"Image-generation models pooled: {image_count}")
         reload_after_write(args)
+        image_probe_phase(config, cache, args, image_count)
         return
 
     if args.benchmarks:
@@ -644,7 +696,7 @@ def main() -> None:
         # run_benchmarks creates its own VMs, so the image pools are rebuilt
         # after it: an `aa-*-image` sibling mirrors the providers a benchmark
         # pool draws from (its ranking, it has none — AA scores no image model).
-        image_count = build_image_vms(config)
+        image_count = build_image_vms(config, cache)
         if not args.dry_run:
             save_config(config, args.config, header_lines=[
                 "GoModel config.yaml",
@@ -657,6 +709,7 @@ def main() -> None:
         for vm_name, count in benchmark_results.items():
             print(f"  📊 {vm_name}: {count} targets")
         reload_after_write(args)
+        image_probe_phase(config, cache, args, image_count)
         return
 
     if args.agents:
@@ -785,9 +838,10 @@ def main() -> None:
 
     # --- 3b. Image-generation pools, LAST: they mirror every pool that now
     #         exists, so they must run after the cross-provider and benchmark
-    #         builders. Nothing here probes a model: a generator is declared
-    #         from the listing and pooled by name.
-    image_count = build_image_vms(config)
+    #         builders. Nothing here draws: a generator is *declared* from the
+    #         listing and *pooled* only from the draw verdicts in `cache`, so an
+    #         unverified model stays off every `-image` pool until --probe-images.
+    image_count = build_image_vms(config, cache)
     if image_count:
         rule("Image-generation pools")
         print(f"  {C.BOLD}`-image` virtual models:{C.RESET} {image_count} "
@@ -866,6 +920,10 @@ def main() -> None:
         # file is known-good: a VM rebuild or a purged campaign changes the
         # provider list the gateway is answering /v1/models with.
         reload_after_write(args)
+        # And after the gateway has *read* the declarations: --probe-images is a
+        # no-op line on every other run, so this is the one place a generator can
+        # earn its way into an `-image` pool.
+        image_probe_phase(config, cache, args, image_count)
 
 
 if __name__ == "__main__":
