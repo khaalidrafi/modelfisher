@@ -25,8 +25,10 @@ Three rules, all of them the user's, hold this together:
 Run with: uv run python -m pytest scripts/test_image_models.py -v
 """
 
+import json
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -448,7 +450,7 @@ def targets(config, source):
 
 def test_every_pool_with_generators_gets_an_image_sibling():
     config = drawn_config()
-    made = p.build_image_vms(config)
+    made = p.build_image_vms(config, verified_cache(config))
     assert "gemini-image" in sources(config)
     assert "cloudflare-image" in sources(config)
     assert "free-image" in sources(config)
@@ -457,7 +459,7 @@ def test_every_pool_with_generators_gets_an_image_sibling():
 
 def test_a_sibling_holds_only_generators_of_its_own_pool():
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert targets(config, "gemini-image") == ["gemini/gemini-3-pro-image",
                                                "gemini/nano-banana"]
     assert targets(config, "cloudflare-image") == [
@@ -467,7 +469,7 @@ def test_a_sibling_holds_only_generators_of_its_own_pool():
 
 def test_the_free_image_pool_catches_every_provider():
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     # Providers in name order, so the list is the same whichever order the
     # registry happened to be written in.
     assert targets(config, "free-image") == [
@@ -480,7 +482,7 @@ def test_a_provider_that_only_chats_gets_no_empty_sibling():
     """An empty virtual model is failover noise: `groq` has no generator, so
     `groq-image` must not exist at all."""
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert "groq-image" not in sources(config)
 
 
@@ -489,7 +491,7 @@ def test_a_passthrough_media_provider_is_never_pooled():
     /p/gmi-image/…, not /v1/images/generations, so naming it in an image VM
     would put a route the endpoint cannot serve next to ones it can."""
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert "gmi-image-image" not in sources(config)
     assert not any("gmi-image/" in m for vm in config["virtual_models"]
                    for m in [t["model"] for t in vm.get("targets") or []])
@@ -512,7 +514,7 @@ def test_a_pool_never_takes_a_declared_providers_own_name():
     config["virtual_models"].append(
         {"source": "gmi", "description": "All working gmi models",
          "strategy": "round_robin", "targets": [{"model": "gmi/gmi-chat"}]})
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert "gmi-image" not in sources(config)
     assert "gmi/hy-image-v3.5" in targets(config, "free-image")
     assert p.image_pool_violations(config) == ([], [])
@@ -527,7 +529,7 @@ def test_the_provider_name_collision_is_reported_not_silent(capsys):
         "type": "openai", "base_url": "https://api.gmicloud.ai/v1",
         "models": [{"id": "hy-image-v3.5", "description": "draws",
                     "metadata": {"modes": ["image_generation"]}}]}
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     out = capsys.readouterr().out
     assert "gmi-image" in out and "declared provider" in out
 
@@ -548,7 +550,7 @@ def test_a_provider_whose_name_ends_in_the_suffix_keeps_its_chat_vm():
         {"source": "flux-image", "description": "All working flux-image models",
          "strategy": "round_robin",
          "targets": [{"model": "flux-image/flux-chat"}]})
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert "flux-image" in sources(config)          # not pruned as a stale pool
     assert "flux-image-image" not in sources(config)
     assert p.image_pool_violations(config) == ([], [])
@@ -564,7 +566,7 @@ def test_a_provider_whose_name_ends_in_the_suffix_keeps_its_chat_vm():
 
 def test_a_generator_shared_by_two_providers_gets_a_cross_image_pool():
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert targets(config, "nano-banana-image") == [
         "cloudflare/@cf/black-forest-labs/nano-banana", "gemini/nano-banana"]
 
@@ -573,7 +575,7 @@ def test_a_cross_chat_pool_with_no_generator_twin_gets_none():
     """`gpt-oss-120b` is a chat family: its sibling would be a pool of unrelated
     generators wearing its name."""
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert "gpt-oss-120b-image" not in sources(config)
 
 
@@ -582,7 +584,7 @@ def test_siblings_are_round_robin_because_the_images_endpoint_has_no_failover():
     route — so a strategy of `failover` would promise a retry that never
     happens, while round_robin at least spreads the draws across providers."""
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     for vm in config["virtual_models"]:
         if vm["source"].endswith("-image"):
             assert vm["strategy"] == "round_robin", vm["source"]
@@ -590,11 +592,11 @@ def test_siblings_are_round_robin_because_the_images_endpoint_has_no_failover():
 
 def test_a_sibling_is_pruned_when_the_generator_disappears():
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert "gemini-image" in sources(config)
     config["providers"]["gemini"]["models"] = [
         {"id": "gemini-2.5-flash", "description": "chat"}]
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert "gemini-image" not in sources(config)
     assert "nano-banana-image" not in sources(config)   # now one provider only
     assert "cloudflare-image" in sources(config)
@@ -605,7 +607,7 @@ def test_the_invariant_holds_on_a_finished_build():
     direction — no generator sits in a VM whose name does not end in `-image`,
     and no `-image` VM holds a model that cannot draw."""
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert p.image_pool_violations(config) == ([], [])
 
 
@@ -641,7 +643,7 @@ def test_the_invariant_reads_both_directions():
     chat model inside one — the second reaches /v1/images/generations and fails
     there just as surely as the first reaches chat and fails there."""
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert p.image_pool_violations(config)[1] == []
     targets = next(vm for vm in config["virtual_models"]
                    if vm["source"] == "gemini-image")
@@ -663,7 +665,7 @@ def test_a_benchmark_widening_pass_never_pours_chat_into_an_image_pool():
         "strategy": "failover",
         "targets": [{"model": "gemini/gemini-2.5-flash"},
                     {"model": "gemini/gemini-3-pro-image"}]})
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     pool = next(vm for vm in config["virtual_models"]
                 if vm["source"] == "aa-intelligence-image")
     before = [t["model"] for t in pool["targets"]]
@@ -683,7 +685,7 @@ def test_a_benchmark_target_map_offers_neither_a_generator_nor_an_image_pool():
     pool, whose description carries the very marker this function selects on."""
     import benchmarks as b
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     assert "nano-banana-image" in sources(config)      # the marker-carrying pool
     tm = b.build_target_map(config)
     assert "gemini/gemini-2.5-flash" in tm.values()    # the chat half is intact
@@ -701,7 +703,7 @@ def test_an_image_pool_is_never_reranked_or_switched_to_failover():
     promise the route cannot keep."""
     import benchmarks as b
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     ranked = {"aa-coding": ["gemini/gemini-3-pro-image", "gemini/gemini-2.5-flash",
                             "gemini/nano-banana"]}
     with patch("benchmarks.VM_BENCHMARK_RANKING", {}), \
@@ -724,7 +726,7 @@ def test_goose_never_gets_an_image_model_or_an_image_pool():
     providers were already kept out."""
     import agents
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     ids = agents.collect_model_ids(config)
     assert "gemini/gemini-2.5-flash" in ids
     assert "gemini" in ids and "free" in ids
@@ -736,7 +738,7 @@ def test_goose_never_gets_an_image_model_or_an_image_pool():
 def test_opencode_never_gets_an_image_model_or_an_image_pool():
     import agents
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     provider = agents.build_gomodel_provider(config)
     listed = set(provider["models"])
     assert "groq/gpt-oss-120b" in listed or "cloudflare/@cf/meta/llama-3.1-8b-instruct" in listed
@@ -758,12 +760,28 @@ def gateway_config():
     """The written config.yaml of a sync that caught generators: `free-image` and
     one pool per serving provider, plus the declared models themselves."""
     config = drawn_config()
-    p.build_image_vms(config)
+    p.build_image_vms(config, verified_cache(config))
     return config
 
 
+def verified_pair():
+    """(config, cache) exactly as `images.py main()` hands them over: the config a
+    sync wrote, plus the draws that earned those pools a place in it."""
+    config = gateway_config()
+    return config, verified_cache(config)
+
+
+def choose_args(media=None):
+    """(config, media, cache) for `choose_target`: a config whose generators all
+    have a proven draw on record, and no media providers unless the test names
+    some. `images.py main()` loads the cache and passes it down; a test that
+    omitted it would be reading this machine's real probe_cache.json."""
+    config = gateway_config()
+    return config, media or {}, verified_cache(config)
+
+
 def test_a_gateway_target_is_a_name_the_cli_can_be_typed_to():
-    targets = img_mod.gateway_targets(gateway_config())
+    targets = img_mod.gateway_targets(*verified_pair())
     assert set(targets) >= {"free-image", "gemini-image", "cloudflare-image",
                             "nano-banana-image", "gemini/gemini-3-pro-image",
                             "cloudflare/@cf/black-forest-labs/flux-1-schnell"}
@@ -772,7 +790,7 @@ def test_a_gateway_target_is_a_name_the_cli_can_be_typed_to():
 def test_a_media_provider_is_never_offered_on_the_image_endpoint():
     """`gmi-image`'s base_url is its own job queue: /v1/images/generations would
     forward an OpenAI-shaped body to an API that does not speak it."""
-    targets = img_mod.gateway_targets(gateway_config())
+    targets = img_mod.gateway_targets(*verified_pair())
     assert not any("gmi-image" in name for name in targets)
 
 
@@ -857,14 +875,14 @@ def test_the_default_target_prefers_an_image_pool_over_a_media_provider():
     `llmfisher image "…"` uses the real endpoint, not the beta passthrough."""
     kind, name = img_mod.choose_target(SimpleNamespace(target=None, provider=None,
                                                       model=None),
-                                       gateway_config(), {})
+                                       *choose_args())
     assert (kind, name) == ("pool", "free-image")
 
 
 def test_a_named_provider_target_resolves_to_its_image_pool():
     kind, name = img_mod.choose_target(SimpleNamespace(target="gemini", provider=None,
                                                        model=None),
-                                       gateway_config(), {})
+                                       *choose_args())
     assert (kind, name) == ("pool", "gemini-image")
 
 
@@ -877,17 +895,17 @@ def test_a_media_provider_wins_its_own_name_even_against_a_stale_pool():
     config["virtual_models"].append(
         {"source": "gmi-image", "description": "stale pool", "strategy": "round_robin",
          "targets": [{"model": "gemini/gemini-3-pro-image"}]})
-    assert "gmi-image" in img_mod.gateway_targets(config)      # the trap is really set
+    assert "gmi-image" in img_mod.gateway_targets(config, verified_cache(config))      # the trap is really set
     kind, name = img_mod.choose_target(SimpleNamespace(target="gmi-image", provider=None,
                                                         model=None),
-                                       config, {"gmi-image": {"base_url": "https://x"}})
+                                       config, {"gmi-image": {"base_url": "https://x"}}, verified_cache(config))
     assert (kind, name) == ("media", "gmi-image")
 
 
 def test_an_unknown_target_is_named_back_with_what_exists():
     with pytest.raises(SystemExit) as excinfo:
         img_mod.choose_target(SimpleNamespace(target="nope", provider=None, model=None),
-                              gateway_config(), {})
+                              *choose_args())
     message = str(excinfo.value)
     assert "nope" in message and "free-image" in message
 
@@ -1025,7 +1043,7 @@ def test_model_without_a_target_is_refused_rather_than_defaulted():
     with pytest.raises(SystemExit) as excinfo:
         img_mod.choose_target(SimpleNamespace(target=None, provider=None,
                                              model="gemini-3-pro-image"),
-                              gateway_config(), {})
+                              *choose_args())
     assert "--target" in str(excinfo.value)
 
 
@@ -1034,7 +1052,7 @@ def test_a_provider_plus_a_model_names_that_model_not_the_pool():
     model — and the pool reading came first, so the option was dropped quietly."""
     kind, name = img_mod.choose_target(SimpleNamespace(target="gemini", provider=None,
                                                        model="gemini-3-pro-image"),
-                                       gateway_config(), {})
+                                       *choose_args())
     assert (kind, name) == ("model", "gemini/gemini-3-pro-image")
 
 
@@ -1042,7 +1060,7 @@ def test_a_model_that_was_never_caught_is_named_as_uncaught():
     with pytest.raises(SystemExit) as excinfo:
         img_mod.choose_target(SimpleNamespace(target="gemini", provider=None,
                                              model="nope"),
-                              gateway_config(), {})
+                              *choose_args())
     message = str(excinfo.value)
     assert "gemini/nope" in message and "gemini/gemini-3-pro-image" in message
 
@@ -1091,3 +1109,361 @@ def test_a_download_that_answers_404_is_named(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as excinfo:
         img_mod.save("https://hosted/gone.png", str(tmp_path / "fox.png"))
     assert "404" in str(excinfo.value)
+
+
+# --------------------------------------------------------------------------- #
+# Verification: a generator joins a pool only when it has actually drawn.
+#
+# Measured 2026-10-09 against this account's own gateway, on the 19 generators the
+# pools held: every one of them refused.
+#
+#   gemini/gemini-2.5-flash-image  429 "generate_content_free_tier_requests,
+#                                    limit: 0 … check your plan and billing details"
+#   bai/gpt-image-2                400 "credit insufficient balance: balance=0
+#                                    required=107056"
+#   cloudflare/@cf/…flux-1-schnell 400 "{"code":7000,"message":"No route for that URI"}"
+#
+# and `probe_cache.json` carried **zero** image verdicts, so none had ever been
+# tested. Two defects made that possible, and each has a test below:
+#
+#   - the verdict was an HTTP status. A Google 400/503 counted as "free" (the chat
+#     quirk), and a 200 from a route that returns text would have passed too,
+#     because nothing read the body for a picture.
+#   - the probe went to the provider's own API, not to the gateway route the
+#     config actually uses — so "the upstream can draw" pooled a generator GoModel
+#     cannot serve at all (that is exactly what Cloudflare is).
+# --------------------------------------------------------------------------- #
+
+GEMINI_PAYWALL = ("You exceeded your current quota, please check your plan and "
+                  "billing details. Quota exceeded for metric: "
+                  "generativelanguage.googleapis.com/generate_content_free_tier_requests, "
+                  "limit: 0, model: gemini-2.5-flash-preview-image")
+BAI_PAYWALL = ('{"error":{"code":"insufficient_user_quota","message":"credit '
+               'insufficient balance: balance=0 required=107056","provider":"bai",'
+               '"type":"invalid_request_error"}}')
+CF_NO_ROUTE = ('{"error":{"code":null,"message":"{\\"success\\":false,\\"errors\\":'
+               '[{\\"code\\":7000,\\"message\\":\\"No route for that URI\\"}],'
+               '\\"result\\":null}","provider":"cloudflare"}}')
+
+
+def verified_cache(config):
+    """A probe cache holding a fresh passing draw for every declared generator.
+
+    The pooling tests above are about *which* pools a generator lands in, so they
+    run with the evidence already in hand. TestImageVerificationGate is about the
+    evidence itself, and passes an empty cache instead.
+    """
+    cache = {"version": 1, "entries": {}}
+    for name, prov in config["providers"].items():
+        for m in prov.get("models") or []:
+            if p.is_image_model(m):
+                p.record_image_verdict(cache, name, m["id"], drew=True, status=200)
+    return cache
+
+
+def empty_cache():
+    return {"version": 1, "entries": {}}
+
+
+class Post:
+    """A canned `requests.post` answer that also records what was sent.
+
+    `json()` parses `text` when no object was handed over, because that is what
+    `requests` does — and the measured refusal bodies are JSON, so a fixture that
+    answered `{}` for them would hide whatever the reader does with the body.
+    """
+
+    def __init__(self, payload=None, status=200, text=""):
+        self._payload = payload
+        self.status_code = status
+        self.text = text or (json.dumps(payload) if payload is not None else "")
+
+    def json(self):
+        if self._payload is not None:
+            return self._payload
+        return json.loads(self.text)
+
+
+def patch_post(monkeypatch, responses):
+    """Answer draws from a list (the last one repeats) and record the calls."""
+    calls = []
+
+    def fake_post(url, headers=None, json=None, timeout=None, **kw):
+        calls.append({"url": url, "headers": headers or {}, "json": json or {},
+                      "timeout": timeout})
+        return responses[min(len(calls) - 1, len(responses) - 1)]
+
+    monkeypatch.setattr(p.requests, "post", fake_post)
+    return calls
+
+
+class TestImageVerificationGate:
+
+    def test_a_drawn_picture_is_the_only_pass(self, monkeypatch):
+        """200 with a URL in `data[]` — the one answer that means "it draws"."""
+        answers = Post({"created": 1, "data": [{"url": "https://hosted/1.png"}]})
+        calls = patch_post(monkeypatch, [answers])
+        result = p.draw_once("gemini", "gemini-3-pro-image", gateway="http://g:8080",
+                             key="k", timeout=30)
+        assert result.status == p.ProbeResult.OK
+        assert calls[0]["json"]["model"] == "gemini/gemini-3-pro-image"
+
+    def test_a_200_that_carries_no_picture_is_not_a_pass(self, monkeypatch):
+        """A route that answers 200 with an empty reply is not evidence of a
+        generator — the old status-only verdict called that a working image model."""
+        for payload in ({"data": []}, {"data": [{"url": None}]}, {}, {"outcome": "queued"}):
+            calls = patch_post(monkeypatch, [Post(payload)])
+            result = p.draw_once("gemini", "x-image", gateway="http://g:8080",
+                                 key="k", timeout=30)
+            assert result.status != p.ProbeResult.OK, payload
+            assert "no image" in str(result.reason)
+        assert len(calls) == 1, "a reply with no picture must not be retried into a bill"
+
+    def test_the_gemini_zero_quota_answer_is_not_free(self, monkeypatch):
+        """The bug the user named: `limit: 0` is a paywall, and the chat 429 rule
+        ("free but quota spent, keep it") read it as a spent allowance."""
+        answers = Post(status=429, text=GEMINI_PAYWALL)
+        patch_post(monkeypatch, [answers])
+        result = p.draw_once("gemini", "gemini-2.5-flash-image",
+                             gateway="http://g:8080", key="k", timeout=30)
+        assert not result.is_free
+        assert result.status == p.ProbeResult.FAILED
+
+    def test_an_insufficient_balance_refusal_is_not_a_pass(self, monkeypatch):
+        answers = Post(status=400, text=BAI_PAYWALL)
+        patch_post(monkeypatch, [answers])
+        result = p.draw_once("bai", "gpt-image-2", gateway="http://g:8080",
+                             key="k", timeout=30)
+        assert result.status == p.ProbeResult.FAILED
+        assert "balance" in str(result.reason)
+
+    def test_a_gateway_with_no_route_for_the_provider_is_not_a_pass(self, monkeypatch):
+        """Cloudflare's generators may draw on Cloudflare; the gateway cannot reach
+        them, and the pool is a list of calls the gateway will make."""
+        answers = Post(status=400, text=CF_NO_ROUTE)
+        patch_post(monkeypatch, [answers])
+        result = p.draw_once("cloudflare", "@cf/black-forest-labs/flux-1-schnell",
+                             gateway="http://g:8080", key="k", timeout=30)
+        assert result.status == p.ProbeResult.FAILED
+
+    def test_a_refusal_is_recorded_as_the_sentence_not_the_wrapper(self, monkeypatch):
+        """What the cache stores is what a person later reads, so it has to be the
+        host's own words.
+
+        Measured 2026-10-09: GoModel forwards a provider's error as the `message`
+        *string* of its own error object, so the sentence is two layers down. A
+        single read lands on the wrapper, which is why `llmfisher image --list`
+        first printed 10 lines of escaped JSON where it should have said
+        "No route for that URI". A body with no message to find is kept whole
+        rather than turned into "{}".
+        """
+        patch_post(monkeypatch, [Post(status=400, text=CF_NO_ROUTE)])
+        result = p.draw_once("cloudflare", "@cf/leonardo/phoenix-1.0",
+                             gateway="http://g:8080", key="k", timeout=30)
+        assert result.reason == "No route for that URI"
+
+        patch_post(monkeypatch, [Post(status=400, text=BAI_PAYWALL)])
+        result = p.draw_once("bai", "gpt-image-2", gateway="http://g:8080",
+                             key="k", timeout=30)
+        assert result.reason == ("credit insufficient balance: balance=0 "
+                                 "required=107056")
+
+        # A 500 from a proxy that answered HTML, not JSON: nothing to extract, so
+        # the bytes are the evidence and stay.
+        patch_post(monkeypatch, [Post(status=500, text="<html>Bad Gateway</html>")])
+        result = p.draw_once("bai", "gpt-image-2", gateway="http://g:8080",
+                             key="k", timeout=30)
+        assert result.reason == "<html>Bad Gateway</html>"
+
+    def test_verdict_message_reads_a_body_recorded_whole(self):
+        """Old caches hold the raw body (`record_image_verdict` truncated it at 500
+        chars, which could cut the JSON in half). Reading them must not need a
+        re-draw of every model."""
+        assert p.verdict_message(CF_NO_ROUTE) == "No route for that URI"
+        assert p.verdict_message(GEMINI_PAYWALL).startswith("You exceeded your current quota")
+        assert p.verdict_message("<html>Bad Gateway</html>") == "<html>Bad Gateway</html>"
+
+    def test_a_long_refusal_is_cut_at_a_word_and_says_so(self):
+        """A 500-char quota sentence cut at 200 would end mid-word, which reads like
+        the answer stopped rather than the report being short."""
+        long_reason = "quota " * 60 + "TAIL"
+        got = p.verdict_message(long_reason)
+        assert got.endswith(" …") and not got.endswith("TAIL")
+        assert len(got) <= 202
+        assert p.verdict_message("a red square") == "a red square"
+
+    def test_the_probe_asks_the_gateway_image_route_with_the_master_key(self, monkeypatch):
+        """Not the provider's own API: the config's product is the gateway route,
+        so a model the gateway cannot serve must never be pooled."""
+        calls = patch_post(monkeypatch, [Post({"data": [{"url": "u"}]})])
+        p.draw_once("gemini", "nano-banana", gateway="http://g:8080/", key="master-key",
+                    timeout=31)
+        assert calls[0]["url"] == "http://g:8080/v1/images/generations"
+        assert calls[0]["headers"]["Authorization"] == "Bearer master-key"
+        assert calls[0]["json"]["model"] == "gemini/nano-banana"
+        assert calls[0]["json"]["n"] == 1
+
+    def test_a_declared_generator_with_no_verdict_is_not_pooled(self):
+        """The stale-residue case, and the one that bit: a resumed run re-pools
+        whatever config.yaml declares, so the 19 refusal-prone generators of an
+        older run stayed in every `-image` pool forever."""
+        config = drawn_config()
+        p.build_image_vms(config, empty_cache())
+        assert "free-image" not in sources(config)
+        assert "gemini-image" not in sources(config)
+
+    def test_a_declared_generator_with_no_verdict_stays_declared(self):
+        """Declaration is not pooling: allowlist mode needs the model present for a
+        person who names `gemini/gemini-3-pro-image` deliberately, and refusing a
+        pool is not the same as deleting the route."""
+        config = drawn_config()
+        p.build_image_vms(config, empty_cache())
+        ids = [m["id"] for m in config["providers"]["gemini"]["models"]]
+        assert "gemini-3-pro-image" in ids
+
+    def test_a_fresh_pass_is_pooled(self):
+        config = drawn_config()
+        p.build_image_vms(config, verified_cache(config))
+        assert sorted(targets(config, "gemini-image")) == sorted([
+            "gemini/gemini-3-pro-image", "gemini/nano-banana"])
+        assert len(targets(config, "free-image")) == 4
+
+    def test_a_stale_pass_is_not_evidence(self):
+        """A free image model can go paid, so an old draw says what it drew then.
+        The TTL is what turns "verified" back into "unverified" without a rebuild."""
+        config = drawn_config()
+        cache = verified_cache(config)
+        old = (datetime.now(timezone.utc)
+               - timedelta(hours=p.IMAGE_VERDICT_TTL_HOURS + 1)).isoformat()
+        for prov in cache["images"].values():
+            for entry in prov.values():
+                entry["timestamp"] = old
+        p.build_image_vms(config, cache)
+        assert "free-image" not in sources(config)
+
+    def test_a_failed_verdict_does_not_pool_even_next_to_a_pass(self):
+        config = drawn_config()
+        cache = verified_cache(config)
+        p.record_image_verdict(cache, "gemini", "nano-banana", drew=False,
+                               status=429, reason=GEMINI_PAYWALL)
+        p.build_image_vms(config, cache)
+        assert targets(config, "gemini-image") == ["gemini/gemini-3-pro-image"]
+
+    def test_the_default_run_draws_nothing(self, monkeypatch):
+        """A draw is the only proof, and a draw can cost a picture. So the default
+        sync spends nothing: without `--probe-images` not one request leaves."""
+        def explode(*a, **kw):
+            raise AssertionError("the default sync must not draw")
+        monkeypatch.setattr(p.requests, "post", explode)
+        monkeypatch.setattr(p.requests, "get", explode)
+        config = drawn_config()
+        args = SimpleNamespace(probe_images=False, delay=0, dry_run=False,
+                               image_gateway="http://g:8080", image_key="k",
+                               timeout=30, cache_file=Path("/tmp/no-cache.json"))
+        assert p.verify_image_models(config, empty_cache(), args) == (0, 0)
+
+    def test_no_master_key_is_a_named_refusal_not_a_silence(self, monkeypatch):
+        calls = patch_post(monkeypatch, [Post({"data": [{"url": "u"}]})])
+        args = SimpleNamespace(probe_images=True, delay=0, dry_run=False,
+                               image_gateway="http://g:8080", image_key="",
+                               timeout=30, cache_file=Path("/tmp/no-cache.json"))
+        attempted, passed = p.verify_image_models(drawn_config(), empty_cache(), args)
+        assert (attempted, passed) == (0, 0)
+        assert not calls
+
+    def test_the_phase_records_both_verdicts_and_reports_the_passes(self, monkeypatch):
+        """Four generators are declared in the fixture; two answer with a picture
+        and two refuse, and the cache has to remember all four so the next run
+        neither re-draws the winners nor re-pools the losers."""
+        answers = [Post({"data": [{"url": "https://hosted/1.png"}]}),
+                   Post(status=429, text=GEMINI_PAYWALL),
+                   Post({"data": [{"b64_json": "cG5n"}]}),
+                   Post(status=400, text=CF_NO_ROUTE)]
+        calls = patch_post(monkeypatch, answers)
+        config = drawn_config()
+        cache = empty_cache()
+        args = SimpleNamespace(probe_images=True, delay=0, dry_run=False,
+                               image_gateway="http://g:8080", image_key="k",
+                               timeout=30, cache_file=Path("/tmp/verify-cache.json"))
+        attempted, passed = p.verify_image_models(config, cache, args)
+        assert attempted == 4
+        assert passed == 2
+        assert len(calls) == 4
+        p.build_image_vms(config, cache)
+        assert sorted(targets(config, "free-image")) == sorted([
+            "gemini/gemini-3-pro-image",
+            "cloudflare/@cf/black-forest-labs/nano-banana"])
+
+    def test_a_provider_excluded_from_every_pool_is_never_drawn(self, monkeypatch):
+        """A media provider (gmi-image) lives on the passthrough; drawing it here
+        would test the wrong route and cost a real generation for nothing."""
+        calls = patch_post(monkeypatch, [Post({"data": [{"url": "u"}]})])
+        args = SimpleNamespace(probe_images=True, delay=0, dry_run=False,
+                               image_gateway="http://g:8080", image_key="k",
+                               timeout=30, cache_file=Path("/tmp/no-cache.json"))
+        p.verify_image_models(drawn_config(), empty_cache(), args)
+        assert not any(c["json"]["model"].startswith("gmi-image/") for c in calls)
+
+    def test_the_upstream_image_probes_are_gone(self):
+        """Probing a provider's own API is what let "works upstream" stand in for
+        "the gateway can serve it". It must not come back quietly."""
+        for name in ("probe_image_model", "_probe_gemini_image",
+                     "_probe_cloudflare_image", "_probe_openai_compat_image"):
+            assert not hasattr(p, name), name
+
+
+# --------------------------------------------------------------------------- #
+# The wiring: when the probe runs, and what the CLI says about what it did not
+# --------------------------------------------------------------------------- #
+
+def test_the_probe_phase_runs_after_the_reload_and_repools(monkeypatch, tmp_path):
+    """`image_probe_phase` is called after `reload_after_write`, and writes + reloads
+    a second time when a new proof moved the pools. The order is the claim: allowlist
+    mode checks the `model` field of an image body against what the gateway has
+    *read*, so a probe sent before the reload files a working generator as broken."""
+    import sync as sync_mod
+    events = []
+
+    def fake_verify(config, cache, args):
+        events.append("probe")
+        return 1, 1
+
+    def fake_build(config, cache):
+        events.append("build")
+        return 22
+
+    monkeypatch.setattr(p, "verify_image_models", fake_verify)
+    monkeypatch.setattr(p, "build_image_vms", fake_build)
+    monkeypatch.setattr(sync_mod, "save_config", lambda *a, **k: events.append("save"))
+    monkeypatch.setattr(sync_mod, "reload_after_write", lambda args: events.append("reload"))
+    args = SimpleNamespace(dry_run=False, config=tmp_path / "config.yaml")
+    assert sync_mod.image_probe_phase({}, {}, args, 19) == 22
+    assert events == ["probe", "build", "save", "reload"]
+
+
+def test_the_phase_without_a_probe_writes_nothing(monkeypatch, tmp_path):
+    """The default sync spends nothing: `verify_image_models` draws zero, so the
+    pools are not even rebuilt, let alone saved and reloaded a second time."""
+    import sync as sync_mod
+    events = []
+    monkeypatch.setattr(p, "verify_image_models", lambda c, k, a: (events.append("probe") or (0, 0)))
+    monkeypatch.setattr(p, "build_image_vms", lambda c, k: events.append("build") or 0)
+    monkeypatch.setattr(sync_mod, "save_config", lambda *a, **k: events.append("save"))
+    args = SimpleNamespace(dry_run=False, config=tmp_path / "config.yaml")
+    assert sync_mod.image_probe_phase({}, {}, args, 0) == 0
+    assert events == ["probe"]
+
+
+def test_list_names_the_generators_that_have_never_drawn(monkeypatch, capsys):
+    """`--list` is a menu, and the honest part of a menu is what is *not* on it: a
+    generator a provider declares and this gateway has never drawn is printed, with
+    the one command that would prove it. Otherwise a user reads an empty `free-image`
+    and concludes the tool cannot find image models."""
+    config = gateway_config()
+    monkeypatch.setattr(img_mod, "gateway_config", lambda: config)
+    monkeypatch.setattr(img_mod, "load_cache", lambda path: empty_cache())
+    monkeypatch.setattr(img_mod, "media_providers", lambda: {})
+    img_mod.main(["--list"])
+    out = capsys.readouterr().out
+    assert "never drawn" in out and "--probe-images" in out
+    assert "gemini/gemini-3-pro-image" in out

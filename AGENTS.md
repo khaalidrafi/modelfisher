@@ -342,9 +342,10 @@ followed only by qualifiers (`-preview`, `-2`, `-exp`).
 
 **2. A generator leaves the chat pipeline entirely.** `split_models()` is the one
 gate: `filter_chat()` drops `is_image_model()` entries first, so a generator is
-never probed (the only probe for a generator *is* a real draw, which costs the
-picture), never a chat-VM target, never in `free`/per-provider/cross-provider/
-benchmark pools, and never in a client's model list. Both `sync_provider` flows
+never probed *as a chat model* (the only probe that means anything for one *is* a
+real draw, which costs the picture — see rule 4), never a chat-VM target, never in
+`free`/per-provider/cross-provider/benchmark pools, and never in a client's model
+list. Both `sync_provider` flows
 that fetch a listing (`probed`, `no-probe`) add the generators to
 `providers.<name>.models` with `model_config_entry()` stamping
 `metadata.modes: ["image_generation"]` — the field that makes `/v1/models`
@@ -354,8 +355,9 @@ is dropped from `free`. `gmi-image` (a declared media provider) is unchanged:
 passthrough, never pooled, because `is_media()` → `is_vm_excluded()`.
 
 **3. Every pool gets an `-image` sibling, and nothing without the suffix holds a
-generator.** `build_image_vms(config)` runs once after benchmarks (sync step 3b)
-and reads only the finished `config.yaml`, mirroring `build_cross_provider_vms`.
+generator.** `build_image_vms(config, cache)` runs once after benchmarks (sync step 3b)
+and reads only the finished `config.yaml`, mirroring `build_cross_provider_vms` — but
+it pools only what rule 4 has proven, through `poolable_image_models(config, cache)`.
 It runs on every path that can create or rewrite a pool, so no pool is ever left
 without its sibling: the main sync, `--cross-only`, `sync --benchmarks`, and
 `benchmarks.py`'s own CLI.
@@ -391,6 +393,49 @@ complaint; **the only guard is the one llmfisher builds**, and it is checked, no
 just enforced: `image_pool_violations()` runs at the top of `save_config`
 — the one write choke point — and prints an `invariant broken` list naming each
 offender rather than trusting any builder.
+
+**4. A generator is pooled only after it has actually drawn.** What a listing
+declares is *modality*; what makes a pool usable is a picture. `verify_image_models()`
+(`providers.py`, opt-in `--probe-images`) posts one small draw per declared generator
+to **`{gateway}/v1/images/generations`** — through the gateway, never the provider's
+own API, because the gateway is what a client calls — and files the verdict in
+`probe_cache.json` under a top-level `"images"` tree (deliberately *not*
+`entries.<provider>`, where `bulk_retry_http0()` would re-probe a `status == 0`
+record as a CHAT model and could add a generator to a chat pool).
+A verdict is only a pass when the **reply carries a URL or base64 image**: a 200 that
+answers text is a failure, and a refusal is never retried (a retry is a second draw,
+and a second draw on a metered model is a second charge). `IMAGE_VERDICT_TTL_HOURS =
+24 * 30` because a free model can go paid and a paywalled one can join a free tier —
+a month is long enough that an ordinary run spends nothing, short enough that a
+change is caught without a rebuild; `--ignore-cache` re-asks.
+The probe runs **after** `reload_after_write()` (`sync.py → image_probe_phase`),
+because allowlist mode checks the `model` field of an image body against what the
+gateway has actually *read*: probe first and a working generator is filed as broken.
+Unproven generators stay **declared** (so the route works the day the account or the
+gateway changes) and simply hold no pool; `llmfisher image --list` prints each one
+with the HTTP status and the provider's own sentence, and a typed `--target` that
+exists but has never drawn says so rather than looking like a typo.
+
+**Measured 2026-10-09, and it is the reason this rule exists**: the 19 generators the
+first version of the feature pooled — every one of them chosen by a name read, on a
+route GoModel documents as having **no failover** — answered `400`/`429`. 10 were
+`cloudflare` `{"code":7000,"message":"No route for that URI"}` (GoModel has no
+Workers-AI image translation at all: the generators draw on Cloudflare, the gateway
+cannot forward them), 8 were `gemini` `429 "You exceeded your current quota, please
+check your plan and billing details … generate_content_free_tier_requests, limit: 0"`
+(a **paywall**, previously mis-filed by the chat rule as "free but quota spent"), 1 was
+`bai` `400 credit insufficient balance: balance=0 required=107056`. So
+`--probe-images` drew 19 and proved 0, `config.yaml` now holds **0 `-image` pools and
+19 declared generators**, and every refusal cost nothing (a `limit: 0`, a `balance=0`
+and a no-route all answer before any picture is made) — which is also why none of them
+belongs in a pool. **Honest bottom line for this account today: there is no working
+free image route on this gateway** (`gmi-image` expired 2026-10-08 and was purged).
+Two consequences for the reader, both measured the same day: GoModel wraps an upstream
+error as the `message` *string* of its own error object, so the provider's sentence is
+two JSON layers down (`error_detail()` unwraps it — `verdict_message` otherwise showed
+escaped JSON where it should have said "No route for that URI"); and a recorded refusal
+is truncated at 500 chars, which can cut that JSON in half, so `draw_once()` extracts
+the sentence *before* storing rather than saving bytes to be parsed later.
 
 **Endpoint and CLI.** `POST {gateway}/v1/images/generations` with an OpenAI-shaped
 body (`model`, `prompt`, plus any provider field forwarded verbatim; no `stream`
@@ -478,7 +523,7 @@ Two live findings worth re-checking before doubting the code:
 2. **Optional AI discovery** (`discovery.py`) — ONLY when `--discover` is passed. Reads the listing pages in `sync_config.py → DISCOVERY`, splits them into provider blocks in code, and asks Jev for the typed judgments. Runs before cross-provider VMs so a `--discover-apply` find is synced and folded into the VMs in the same run. With `--discover-agent` a gateway **chat** model reads one linked docs/signup page per block first and its quoted wording joins the evidence Jev judges — it adds evidence, never a decision (see "Optional agentic reading"). With `--discover-official` the vendor's own pricing page is read after the endpoint probe and the same bars are re-asked there — it reports confirmed / not-confirmed / unreadable and never drops a lead (see "Optional official-site confirmation").
 3. **Cross-provider VMs** — built ONCE after ALL providers complete (not per-provider).
 4. **Benchmark sync** (`benchmarks.py`) — runs after cross-provider. Skippable via `--no-benchmarks`.
-4b. **Image-generation pools** (`providers.py → build_image_vms`) — LAST among the pool builders, because a sibling mirrors every pool that now exists, including the benchmark and multimodal ones. No model is probed here: a generator is pooled by what the listing declared. See "Image-generation models".
+4b. **Image-generation pools** (`providers.py → build_image_vms`) — LAST among the pool builders, because a sibling mirrors every pool that now exists, including the benchmark and multimodal ones. No draw happens here: pooling costs nothing because it reads only recorded verdicts (rule 4), and the one flag that *does* spend (`--probe-images`) runs afterwards, in `sync.py → image_probe_phase`, once the gateway has read the config. See "Image-generation models".
 5. **Agent config sync** (`agents.py`) — runs after the config save. Skippable via `--no-agents`.
 6. **Gateway auto-reload** (`sync.py → reload_after_write`) — after every path that writes `config.yaml`, the running gateway is told to re-read it (`gomodel --reload`). Skippable via `--no-reload`. See "Gateway auto-reload".
 
@@ -701,6 +746,8 @@ uv run python scripts/sync.py --fresh              # ignore-cache + start-over
 uv run python scripts/sync.py --reprobe            # re-sync all providers + bypass resume
 uv run python scripts/sync.py --probe-multimodal   # build multimodal VM from provider metadata
 uv run python scripts/sync.py --probe-multimodal-all  # brute-force probe every model with image
+uv run python scripts/sync.py --probe-images       # ONE real draw per declared generator (costs a picture; needs GOMODEL_MASTER_KEY)
+uv run python scripts/sync.py --image-gateway http://gomodel:8080  # where --probe-images sends the draw (inside compose the gateway is not localhost)
 uv run python scripts/sync.py --start-over         # ignore resume state only
 uv run python scripts/sync.py --ignore-cache       # re-probe cached failures
 uv run python scripts/sync.py --clear-cache        # delete probe_cache.json
@@ -751,6 +798,16 @@ gateway knows a builtin provider's URL. `--target` accepts a pool, a provider
 (→ its `-image` pool), a `provider/model`, or a media provider; an unknown name is
 printed back with every name that does exist. A `--reference` that is a local path
 is refused with a pointer to `/v1/images/edits`, the multipart route.
+
+**A name that exists but has never drawn is refused with its reason, not as a typo.**
+`--list` prints the pools and models the gateway can serve, then every declared
+generator that holds no pool with the HTTP status and the provider's own sentence from
+its recorded verdict (`images.py → unproven_reasons()` reads `cache["images"]`, and
+`error_detail()` unwraps GoModel's `{"error":{"message":"<provider body>"}}` wrapper so
+the line says `No route for that URI` rather than 200 characters of escaped JSON).
+Measured 2026-10-09 with nothing poolable, the old wording told the user to "run the
+sync" for models the sync had already caught — the missing thing was a picture, so the
+line now names `--probe-images` instead.
 
 ## Optional AI Discovery (`discovery.py`)
 
@@ -1248,7 +1305,8 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - YAML output must be sanitized to prevent `&id`/`*id` anchor/alias spam.
 - Expand env vars (`os.path.expandvars`) for probing but write UNEXPANDED `${VAR}` to config.yaml so it stays portable.
 - A builder writes `round_robin` when it creates a list VM, and **the benchmark step then re-ranks and re-strategises it to `VM_STRATEGY_DEFAULT` (`failover`) for EVERY list VM whose targets any configured ranking covers** — `VM_RANKING_DEFAULT` (today `["aa-coding", "aa-intelligence"]`) applies to all of them, while `VM_BENCHMARK_RANKING` is for naming a ranking for one specific VM. `VM_BENCHMARK_RANKING` is currently `{}`, so it is `VM_RANKING_DEFAULT` that decides strategy, not that map — measured: a full sync flipped six cross-provider family pools (`gpt-oss-120b`, `gpt-oss-20b`, `qwen3.8-27b`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`, `glm-4.7-flash`) from `round_robin` to `failover` with no `VM_BENCHMARK_RANKING` entry involved. A *scoped* run (`--providers x`) prints `ranking 'aa-coding' was not computed this run, skipping` and leaves strategies alone, which is why the flip only shows up after a whole sync. Benchmark VMs use `failover`. **`-image` pools are always `round_robin`** — the images endpoint documents no failover — and `apply_vm_rankings()` must therefore never touch one; it is kept out by name (`build_image_vms` runs after the benchmark sync and re-asserts the strategy anyway).
-- **A generator never enters a chat path**: `split_models` → `filter_chat` drops it, so it is not probed, not in `free`/per-provider/cross/benchmark/multimodal pools, and not in any client's model list — while STILL declared in `providers.<name>.models` with `metadata.modes: [image_generation]`, because allowlist mode checks the `model` field of an image body too. `image_pool_violations()` re-checks the whole finished config on every `save_config` and prints what broke rather than trusting the builders. GoModel does not enforce this for us: its docs state that modes/categories "drive dashboard grouping only — routing never blocks on them", so `/v1/chat/completions` will happily forward an image model.
+- **A generator never enters a chat path**: `split_models` → `filter_chat` drops it, so it is not probed *as chat*, not in `free`/per-provider/cross/benchmark/multimodal pools, and not in any client's model list — while STILL declared in `providers.<name>.models` with `metadata.modes: [image_generation]`, because allowlist mode checks the `model` field of an image body too. `image_pool_violations()` re-checks the whole finished config on every `save_config` and prints what broke rather than trusting the builders. GoModel does not enforce this for us: its docs state that modes/categories "drive dashboard grouping only — routing never blocks on them", so `/v1/chat/completions` will happily forward an image model.
+- **Being a generator is not evidence it can draw**: pooling additionally needs a fresh verdict in `probe_cache.json → images.<provider>.<model>` (`--probe-images`, 30-day TTL). A name read put 19 generators that answer `400`/`429` into *every* `-image` pool, and with no failover on that endpoint that is one failed draw in N. Declaration stays (the route may work later); only the pool waits for a picture. See rule 4 of "Image-generation models".
 - **A resumed sync re-reads no listing**, so capability changes that depend on a provider's `/models` payload (image detection is the case that found this) show up as zero until `--start-over`. Not a bug in the detection — a property of resume state; `--fresh` additionally discards the probe cache.
 - **`<benchmark>-<ranking>-image` looks like a benchmark name to a prefix test.** `parse_ranking_spec("aa-intelligence-image")` returns `("aa", "intelligence-image")`, so `_is_benchmark_vm()` was True for an image sibling — and `append_fallback_vms()` (which widens `aa-coding`/`aa-intelligence` with the `free` VM's models, per `VM_FALLBACK_APPEND`) therefore poured **chat** models into an `-image` pool. Found by reading the live config, not by a failing test: on the run that first *created* the pools the benchmark step ran while they did not yet exist, so the very first sync looked clean. Now `_is_benchmark_vm()` refuses any `-image` name, `_resolve_vm_specs()` refuses it too (an `-image` pool is never re-ranked, so its strategy stays `round_robin`), `build_target_map()` offers a benchmark neither a declared generator nor a cross-provider `-image` pool (its second branch selects on the `[cross-provider]` marker, which the image siblings carry), and `save_config` checks the invariant **from both sides in one walk**: `image_pool_violations()` returns a pair — generators held by a pool whose name lacks the suffix, and non-generators held by an `-image` pool.
 - **A benchmark source's key requirement is registry data too** — `"kind": "page"` reads a public web page with no credential, and `source_needs_key()` is the ONE place that decides it (used by `fetch_benchmark_data` and by `_benchmark_key_available`, so a page source can appear in `VM_RANKING_DEFAULT` with no key to set). Everything else in `BENCHMARKS` is an API and still refuses to run without `{NAME_UPPER}_API_KEY`. See "BENCHMARKS".

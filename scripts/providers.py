@@ -956,6 +956,264 @@ def probe_model(provider_name: str, gomodel_type: str, base_url: str,
                                timeout, max_retries, retry_sleep, multimodal)
 
 
+# --------------------------------------------------------------------------- #
+# Image verification — a generator joins a pool only after it has drawn
+# --------------------------------------------------------------------------- #
+
+# A free image model can go paid and a paywalled one can join a free tier, so a
+# draw says what the route did *then*. A month is long enough that an ordinary run
+# spends nothing and short enough that a change is caught without a rebuild.
+IMAGE_VERDICT_TTL_HOURS = 24 * 30
+IMAGE_PROBE_PROMPT = "a red square"
+# A generation takes far longer to answer than a chat ping (measured 6–25 s for a
+# real draw); a shorter budget reports a working model as broken.
+IMAGE_DRAW_TIMEOUT = 120
+GOMODEL_KEY_ENV = "GOMODEL_MASTER_KEY"
+DEFAULT_IMAGE_GATEWAY = "http://localhost:8080"
+
+
+def reply_image_url(reply: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """(url, base64) for the first picture in a reply, of either shape.
+
+    OpenAI's `data[]` on the image endpoint, GMI's `outcome.media_urls[]` on the
+    passthrough — one reader for both routes and for the verdict, because neither
+    shape is trusted: a provider that answers 200 with `"outcome": "queued"` is a
+    reply with no picture, not an AttributeError, and a `media_urls` entry that is
+    a bare URL string is still a picture.
+    """
+    data = reply.get("data")
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        first = data[0]
+        return first.get("url") or None, first.get("b64_json") or None
+    outcome = reply.get("outcome")
+    media_urls = outcome.get("media_urls") if isinstance(outcome, dict) else None
+    for media in media_urls or []:
+        url = media.get("url") if isinstance(media, dict) else media
+        if isinstance(url, str) and url:
+            return url, None
+    return None, None
+
+
+def record_image_verdict(cache: dict, provider: str, model_id: str, *, drew: bool,
+                         status: int = 0, reason: str = "") -> None:
+    """Write one draw's verdict, in a namespace of its own.
+
+    Deliberately NOT under `entries.<provider>`, where the chat probe files its
+    failures: `bulk_retry_http0()` scans those for `status == 0` and re-probes
+    whatever it finds as a CHAT model, so a generator whose draw died on a
+    connection error would come back through `/v1/chat/completions` and be added
+    to a chat pool if it answered. `images` is a separate tree nothing else reads.
+    """
+    cache.setdefault("images", {}).setdefault(provider, {})[model_id] = {
+        "drew": bool(drew),
+        "status": status,
+        "reason": str(reason or "")[:500],
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def image_verdict(cache: dict, provider: str, model_id: str) -> Optional[dict]:
+    """The recorded verdict for one generator, or None when there is nothing fresh."""
+    entry = (cache.get("images", {}).get(provider) or {}).get(model_id)
+    if not isinstance(entry, dict):
+        return None
+    try:
+        saw = datetime.fromisoformat(entry.get("timestamp", ""))
+    except (ValueError, TypeError):
+        return entry
+    if datetime.now(timezone.utc) - saw > timedelta(hours=IMAGE_VERDICT_TTL_HOURS):
+        return None
+    return entry
+
+
+def image_drew(cache: dict, provider: str, model_id: str) -> bool:
+    """Whether this generator has a FRESH draw of a real picture on record.
+
+    The one question an `-image` pool asks, and it is stricter on purpose than the
+    chat rule the user set ("even if I reach monthly limits, config should include
+    free models"). A chat pool routes `failover`, so a throttled member costs a
+    slow first answer; an `-image` pool is `round_robin` over a route GoModel
+    documents as having NO failover, so a member that cannot draw makes one draw
+    in N fail outright. Here, free is proven rather than assumed.
+    """
+    entry = image_verdict(cache, provider, model_id)
+    return bool(entry and entry.get("drew"))
+
+
+def error_detail(body) -> str:
+    """The provider's own sentence out of an error object, "" when it holds none.
+
+    GoModel forwards an upstream failure as the `message` **string** of its own
+    error object, so the words a reader wants sit two layers down:
+
+        {"error":{"code":null,"provider":"cloudflare",
+                  "message":"{\\"success\\":false,\\"errors\\":[{\\"code\\":7000,
+                             \\"message\\":\\"No route for that URI\\"}]}"}}
+
+    One read of `_extract_message` stops at the wrapper and hands back escaped
+    JSON, which is why `llmfisher image --list` printed 10 unreadable lines where
+    it should have said "No route for that URI". So: read, and if what came back
+    is itself an error object, read again. Bounded, because a body that recurses
+    forever is a body with no sentence in it.
+    """
+    if not isinstance(body, dict):
+        return ""
+    msg = _extract_message(body)
+    if msg == json.dumps(body):        # the fallback: nothing matched, no sentence
+        return ""
+    for _ in range(2):
+        try:
+            inner = json.loads(msg)
+        except (ValueError, TypeError):
+            return msg
+        if not isinstance(inner, dict):
+            return msg
+        nxt = _extract_message(inner)
+        if nxt == json.dumps(inner):   # the inner body has no message either
+            return msg
+        msg = nxt
+    return msg
+
+
+def draw_once(provider_name: str, model_id: str, *, gateway: str, key: str,
+              timeout: int) -> ProbeResult:
+    """Ask the gateway for one small picture, and believe only a picture.
+
+    Through the **gateway**, not the provider's own API, because the gateway is
+    what a client will call. Measured 2026-10-09 on this account: Cloudflare's
+    generators may well draw on Cloudflare while GoModel answers `400 {"code":
+    7000, "message": "No route for that URI"}` — an upstream probe would have
+    filed that as a working image model, and that is how 19 unusable generators
+    ended up in every `-image` pool.
+
+    A 200 alone is not the verdict either: the reply must carry a URL or base64
+    image, which is what catches a route that answers text. And a refusal is never
+    retried — a retry is a second draw, and a second draw on a metered model is a
+    second charge.
+    """
+    url = gateway.rstrip("/") + "/v1/images/generations"
+    body = {"model": f"{provider_name}/{model_id}",
+            "prompt": IMAGE_PROBE_PROMPT, "n": 1}
+    try:
+        r = requests.post(url,
+                          headers={"Authorization": f"Bearer {key}",
+                                   "Content-Type": "application/json"},
+                          json=body, timeout=timeout)
+    except requests.RequestException as exc:
+        return ProbeResult(ProbeResult.FAILED, 0,
+                           " ".join(str(exc).splitlines())[:200])
+
+    if 200 <= r.status_code < 300:
+        try:
+            reply = r.json()
+        except ValueError:
+            return ProbeResult(ProbeResult.FAILED, r.status_code,
+                               f"answered {r.status_code} with no JSON: "
+                               f"{(r.text or '')[:200]}")
+        pic, b64 = reply_image_url(reply if isinstance(reply, dict) else {})
+        if pic or b64:
+            return ProbeResult(ProbeResult.OK, r.status_code)
+        return ProbeResult(ProbeResult.FAILED, r.status_code,
+                           f"answered {r.status_code} with no image in the reply: "
+                           f"{(r.text or '')[:200]}")
+
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    return ProbeResult(ProbeResult.FAILED, r.status_code,
+                       (error_detail(body) or r.text or "")[:500])
+
+
+def verdict_message(reason: str) -> str:
+    """The provider's own sentence out of a recorded refusal, never the whole body.
+
+    Cut where a sentence ends rather than mid-word where 200 chars happen to stop,
+    so a reader can tell a short answer from a truncated one.
+    """
+    try:
+        data = json.loads(reason)
+    except (ValueError, TypeError):
+        data = None
+    text = (error_detail(data) if isinstance(data, dict) else "") \
+        or " ".join(str(reason).splitlines())
+    if len(text) <= 200:
+        return text
+    head = text[:200].rsplit(" ", 1)[0]
+    return head + " …"
+
+
+def verify_image_models(config: dict, cache: dict,
+                        args: argparse.Namespace) -> Tuple[int, int]:
+    """Draw once at every declared generator with no fresh verdict.
+
+    Returns `(draws made, generators proven)`. Needs the gateway already reloaded
+    with the config that DECLARES these models: allowlist mode checks the `model`
+    field of an image body too, so a generator the gateway has not been told about
+    would refuse for the wrong reason.
+
+    Opt-in, because a probe of a generator IS a generation. Measured here, the
+    refusals cost nothing (a `limit: 0` 429, a `balance=0` 400, a no-route 400 all
+    answer before any picture is made) — and that is exactly why none of them
+    belongs in a pool either.
+    """
+    candidates = [(name, mid)
+                  for name, mids in declared_image_models(config).items()
+                  if not is_vm_excluded(name) for mid in mids]
+    if not candidates:
+        return 0, 0
+
+    if args.dry_run or not getattr(args, "probe_images", False):
+        unseen = [f"{n}/{m}" for n, m in candidates
+                  if image_verdict(cache, n, m) is None]
+        if unseen:
+            print(f"  🖼  {len(unseen)} declared generator(s) have never drawn a "
+                  f"picture through the gateway, so no `-image` pool holds them."
+                  + (" Run with --probe-images to test each one (a probe is a real "
+                     "draw, and it can cost a picture)." if not args.dry_run else ""))
+        return 0, 0
+
+    key = args.image_key
+    if not key:
+        print(f"  --probe-images refused: {GOMODEL_KEY_ENV} is not set, so there is "
+              f"no gateway to draw through. Nothing new is pooled.")
+        return 0, 0
+
+    gateway = args.image_gateway or DEFAULT_IMAGE_GATEWAY
+    todo = [(n, m) for n, m in candidates
+            if getattr(args, "ignore_cache", False) or image_verdict(cache, n, m) is None]
+    if not todo:
+        print(f"  Image verdicts: all {len(candidates)} declared generator(s) already "
+              f"have a verdict — nothing drawn"
+              + (". Pass --ignore-cache to draw again." if not args.ignore_cache else ""))
+        return 0, sum(1 for n, m in candidates if image_drew(cache, n, m))
+
+    print(f"\n  Verifying {len(todo)} image model(s) through {gateway} — one real "
+          f"draw each")
+    attempted = passed = 0
+    for name, mid in todo:
+        result = draw_once(name, mid, gateway=gateway, key=key,
+                           timeout=max(args.timeout, IMAGE_DRAW_TIMEOUT))
+        drew = result.status == ProbeResult.OK
+        record_image_verdict(cache, name, mid, drew=drew, status=result.http_code,
+                             reason=result.reason)
+        attempted += 1
+        if drew:
+            passed += 1
+            print(f"  ✅ {name}/{mid} drew a picture")
+        else:
+            print(f"  ❌ {name}/{mid} HTTP {result.http_code}: {verdict_message(result.reason)}")
+        if args.delay > 0:
+            time.sleep(args.delay)
+
+    print(f"  Image verdicts: {passed} of {attempted} drawn this pass can actually "
+          f"draw; {sum(1 for n, m in candidates if image_drew(cache, n, m))} of "
+          f"{len(candidates)} declared generators are poolable")
+    if getattr(args, "cache_file", None):
+        save_cache(cache, args.cache_file)
+    return attempted, passed
+
+
 def _tiny_png_b64() -> str:
     """Generate a minimal 2x2 red PNG and return its base64 encoding."""
     import base64, struct, zlib
@@ -1880,6 +2138,10 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
     else:
         multimodal_models = sorted(metadata_mm)
 
+    # 5. An image model stays declared exactly as it was caught: the listing said
+    # what it emits, and a probe is a real draw, which costs a picture and may
+    # spend money. Whether it is *pooled* is a separate, opt-in question, answered
+    # by `verify_image_models` through the gateway route the config actually uses.
     if args.dry_run:
         return len(to_probe), len(working_models), cached_skipped, multimodal_models
 
@@ -1897,7 +2159,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             print(f"  ⚠️  No working models for {name}.")
         return len(to_probe), 0, cached_skipped, []
 
-    # 5. Write config
+    # 6. Write config
     providers = ensure_providers(config)
     vms = ensure_virtual_models(config)
 
@@ -2299,18 +2561,36 @@ def declared_image_models(config: dict) -> Dict[str, List[str]]:
     return out
 
 
-def poolable_image_models(config: dict) -> Dict[str, List[str]]:
-    """Declared generators of the providers the images endpoint can actually serve.
+def poolable_image_models(config: dict, cache: dict) -> Dict[str, List[str]]:
+    """Declared generators that have actually drawn a picture through the gateway.
 
     The one filter both callers need: `build_image_vms` pools them, and
-    `images.py` lists them as the targets a person can type. A provider GoModel
-    cannot reach with an image request is absent here and so absent everywhere —
-    `is_vm_excluded` names every shape it keeps out: a client-only provider, a
-    passthrough-only media one (gmi-image, whose `base_url` is its own job queue
-    rather than an OpenAI-shaped API), and one the user confined to its own VM.
+    `images.py` lists them as the targets a person can type. Two things keep a
+    model out, and they are different questions:
+
+    - `is_vm_excluded` — a provider GoModel cannot reach with an image request at
+      all: a client-only provider, a passthrough-only media one (gmi-image, whose
+      `base_url` is its own job queue rather than an OpenAI-shaped API), and one
+      the user confined to its own VM.
+    - `image_drew` — the provider lists a generator, but the one route this config
+      offers for it (`/v1/images/generations`) refused: a paywall, no image quota,
+      or no translation for that provider. Measured 2026-10-09: every one of the 19
+      generators pooled by the first version of this feature answered 400/429, and
+      a pool that says "free" and answers "check your billing details" is worse
+      than no pool, because a round robin walks into the paywall on every turn.
+
+    So a generator stays *declared* (a deliberate full-name call still reaches it,
+    and allowlist mode needs to know it exists) but is not *pooled* until a draw
+    proves it. `--probe-images` is what buys that proof.
     """
-    return {name: models for name, models in declared_image_models(config).items()
-            if not is_vm_excluded(name)}
+    out: Dict[str, List[str]] = {}
+    for name, models in declared_image_models(config).items():
+        if is_vm_excluded(name):
+            continue
+        proven = [mid for mid in models if image_drew(cache, name, mid)]
+        if proven:
+            out[name] = proven
+    return out
 
 
 def _vm_target_models(vm: dict) -> List[str]:
@@ -2328,20 +2608,22 @@ def _pool_image_members(vm: dict, images: Dict[str, List[str]]) -> List[str]:
     return [f"{provider}/{mid}" for provider in providers for mid in images[provider]]
 
 
-def build_image_vms(config: dict) -> int:
+def build_image_vms(config: dict, cache: dict) -> int:
     """Give every pool its `-image` sibling; nothing else may hold a generator.
 
     One rule, applied once the VM list is complete (so the benchmark and
     multimodal pools are in it): a VM named X gets a VM named `X-image` holding
-    the generators of the providers X draws from. Pools named after a model
-    family — the cross-provider ones — are the exception, and are rebuilt from
-    the families that *two or more* providers serve as generators: copying a
+    the *proven* generators of the providers X draws from. Pools named after a
+    model family — the cross-provider ones — are the exception, and are rebuilt
+    from the families that *two or more* providers serve as generators: copying a
     chat family's provider set onto an image pool would name flux
     `gpt-oss-120b-image`, which says something false.
 
-    A pool with no generators gets no sibling, and a sibling a previous run made
-    is removed once its generators are gone: an empty virtual model is routing
-    noise. Returns the number of pooled image models.
+    `cache` is the evidence: which generators have drawn a picture through the
+    gateway (`poolable_image_models`). A pool with nothing proven in it gets no
+    sibling, and a sibling a previous run made is pruned — which is what heals a
+    config written before the rule, when the name read alone put 19 paywalled
+    generators in every pool. Returns the number of pooled image models.
 
     A pool name that belongs to a DECLARED PROVIDER is never written. `gmi`'s
     sibling would be `gmi-image`, and `sync_config.py` really does declare a
@@ -2351,7 +2633,7 @@ def build_image_vms(config: dict) -> int:
     reach it. A provider's declared name wins; its generators stay reachable as
     `gmi/<model>` and inside `free-image`, and the skip is printed, not silent.
     """
-    images = poolable_image_models(config)
+    images = poolable_image_models(config, cache)
     vms = ensure_virtual_models(config)
     declared_providers = set(config.get("providers") or {})
     skipped: Set[str] = set()

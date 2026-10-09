@@ -50,11 +50,18 @@ if _HERE not in sys.path:
 from providers import (  # noqa: E402
     IMAGE_SUFFIX,
     campaign_days_left,
+    declared_image_models,
     get_hardcoded_models,
+    image_drew,
+    image_verdict,
+    is_vm_excluded,
+    load_cache,
     poolable_image_models,
+    reply_image_url,
     resolve_all_providers,
+    verdict_message,
 )
-from sync import DEFAULT_CONFIG, load_config  # noqa: E402
+from sync import DEFAULT_CACHE, DEFAULT_CONFIG, load_config  # noqa: E402
 
 # GMI's requestqueue reports these; anything else is treated as still running.
 TERMINAL_OK = "success"
@@ -82,16 +89,21 @@ def gateway_config() -> Dict[str, Any]:
     return load_config(DEFAULT_CONFIG)
 
 
-def gateway_targets(config: Dict[str, Any]) -> Dict[str, str]:
+def gateway_targets(config: Dict[str, Any], cache: dict) -> Dict[str, str]:
     """{name: kind} for everything the image endpoint can serve, as a person
     would type it: `free-image`, `gemini-image`, `gemini/gemini-3-pro-image`.
 
-    A media provider is deliberately absent: its `base_url` is its own job queue
-    and /v1/images/generations forwards OpenAI's body verbatim, so naming it
-    here would offer a route that cannot serve it — that exclusion, and the
-    client-only one, live in `providers.poolable_image_models`.
+    Two exclusions, and they answer different questions:
+
+    - a media provider is absent because its `base_url` is its own job queue and
+      /v1/images/generations forwards OpenAI's body verbatim, so naming it here
+      would offer a route that cannot serve it (that one, and the client-only
+      one, live in `providers.poolable_image_models`);
+    - a generator with no draw on record is absent as a *model* name. The pools
+      need no check: `build_image_vms` only ever writes a proven generator into
+      one, so a pool's own targets are already the evidence.
     """
-    images = poolable_image_models(config)
+    images = poolable_image_models(config, cache)
     targets: Dict[str, str] = {}
     for vm in config.get("virtual_models") or []:
         source = str(vm.get("source", "")) if isinstance(vm, dict) else ""
@@ -103,8 +115,45 @@ def gateway_targets(config: Dict[str, Any]) -> Dict[str, str]:
     return targets
 
 
+def unproven_reasons(config: Dict[str, Any], cache: dict) -> Dict[str, str]:
+    """{`provider/model`: why this generator is in no pool} — the middle case
+    between a typo and a working model.
+
+    An empty image menu needs an explanation, not "run the sync": these models ARE
+    caught and declared. What is missing is a picture. So each one carries what the
+    gateway actually answered, in its own words, or the fact that nothing has asked
+    yet. `providers.verify_image_models` is what asks (`--probe-images`).
+    """
+    reasons: Dict[str, str] = {}
+    for name, mids in declared_image_models(config).items():
+        if is_vm_excluded(name):
+            continue                       # a passthrough media provider, not this route
+        for mid in mids:
+            if image_drew(cache, name, mid):
+                continue
+            verdict = image_verdict(cache, name, mid)
+            reasons[f"{name}/{mid}"] = (
+                "never drawn through this gateway" if verdict is None else
+                f"HTTP {verdict.get('status')}: "
+                f"{verdict_message(verdict.get('reason') or '')}")
+    return reasons
+
+
+def unproven_hint(config: Dict[str, Any], cache: dict, name: str) -> str:
+    """A refusal that names the reason, or "" when the name really is a typo.
+
+    `--target gemini/gemini-3-pro-image` answered "not a model the gateway offers"
+    while the model sat declared in config.yaml — a false statement about the user's
+    own config. The distinction matters: one needs a different command, the other a
+    flag (`--probe-images`, which draws once and pools it if a picture comes back).
+    """
+    reason = unproven_reasons(config, cache).get(name)
+    return "" if reason is None else f"\n  {name} — {reason}. Re-ask with " \
+                                     f"`llmfisher sync --probe-images --ignore-cache`."
+
+
 def choose_target(args: argparse.Namespace, config: Dict[str, Any],
-                  media: Dict[str, Dict[str, Any]]) -> Tuple[str, str]:
+                  media: Dict[str, Dict[str, Any]], cache: dict) -> Tuple[str, str]:
     """Decide what to draw with and by which route: (kind, name).
 
     Kinds are `pool` (an `-image` virtual model), `model` (`provider/id`) and
@@ -113,7 +162,7 @@ def choose_target(args: argparse.Namespace, config: Dict[str, Any],
     allowlist, budgets and rate limits on it, beats a beta passthrough. With a
     name NAMED, a media provider wins its own name: see the comment below.
     """
-    targets = gateway_targets(config)
+    targets = gateway_targets(config, cache)
     pools = [name for name, kind in targets.items() if kind == "pool"]
     wanted = getattr(args, "target", None) or getattr(args, "provider", None)
     model = getattr(args, "model", None)
@@ -156,7 +205,8 @@ def choose_target(args: argparse.Namespace, config: Dict[str, Any],
         if composed in targets:
             return "model", composed
         raise SystemExit(
-            f"error: '{composed}' is not a model the gateway declares. "
+            f"error: '{composed}' is not a model the gateway offers for a "
+            f"draw.{unproven_hint(config, cache, composed)} "
             f"{wanted} serves: "
             f"{', '.join(sorted(n for n in targets if n.startswith(wanted + '/'))) or 'nothing caught'}")
     if wanted in targets:
@@ -165,10 +215,15 @@ def choose_target(args: argparse.Namespace, config: Dict[str, Any],
     # generators of that provider", and it is the name to type.
     if wanted in (config.get("providers") or {}) and wanted + IMAGE_SUFFIX in targets:
         return "pool", wanted + IMAGE_SUFFIX
+    unproven = unproven_reasons(config, cache)
     raise SystemExit(f"error: '{wanted}' cannot draw. Image pools: "
                      f"{', '.join(sorted(pools)) or 'none'}; models: "
                      f"{', '.join(sorted(n for n, k in targets.items() if k == 'model')) or 'none'}; "
-                     f"media providers: {', '.join(sorted(media)) or 'none'}.")
+                     f"media providers: {', '.join(sorted(media)) or 'none'}."
+                     + (f"\n  {len(unproven)} declared generator(s) hold no pool because "
+                        f"none of them drew a picture through this gateway — "
+                        f"`llmfisher image --list` prints what each one answered."
+                        if unproven else ""))
 
 
 def generations_url(gateway: str) -> str:
@@ -196,28 +251,6 @@ def build_gateway_request(model: str, prompt: str, size: Optional[str] = None,
         # shape rule the passthrough body keeps.
         body["image"] = references[0] if len(references) == 1 else references
     return body
-
-
-def reply_image_url(reply: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
-    """(url, base64) for the first picture in a reply, of either shape.
-
-    OpenAI's `data[]` on the image endpoint, GMI's `outcome.media_urls[]` on the
-    passthrough — one reader, because the caller saves the picture either way.
-    Neither branch trusts the shape: a provider that answers 200 with
-    `"outcome": "queued"` is a reply with no picture, not an AttributeError, and a
-    media_urls entry that is a bare URL string is still a picture.
-    """
-    data = reply.get("data")
-    if isinstance(data, list) and data and isinstance(data[0], dict):
-        first = data[0]
-        return first.get("url") or None, first.get("b64_json") or None
-    outcome = reply.get("outcome")
-    media_urls = outcome.get("media_urls") if isinstance(outcome, dict) else None
-    for media in media_urls or []:
-        url = media.get("url") if isinstance(media, dict) else media
-        if isinstance(url, str) and url:
-            return url, None
-    return None, None
 
 
 def reply_json(resp: Any) -> Dict[str, Any]:
@@ -493,18 +526,29 @@ def main(argv: Optional[List[str]] = None) -> None:
     args = parse_args(argv)
     media = media_providers()
     config = gateway_config()
+    cache = load_cache(DEFAULT_CACHE)
 
     if args.list:
         print("On the gateway's /v1/images/generations:")
-        targets = gateway_targets(config)
+        targets = gateway_targets(config, cache)
+        unproven = unproven_reasons(config, cache)
         pools = sorted(n for n, kind in targets.items() if kind == "pool")
         models = sorted(n for n, kind in targets.items() if kind == "model")
         if not pools and not models:
-            print("  nothing yet — run `llmfisher sync` to catch image models")
+            print(f"  nothing pooled" if unproven else
+                  "  nothing yet — run `llmfisher sync` to catch image models")
         for name in pools:
             print(f"  pool  {name}")
         for name in models:
             print(f"  model {name}")
+        if unproven:
+            print(f"\n  Declared by their providers, in no pool "
+                  f"({len(unproven)}) — what the gateway answered when asked to draw:")
+            for name in sorted(unproven):
+                print(f"  {name} — {unproven[name]}")
+            print("  `llmfisher sync --probe-images` asks once per model and pools the "
+                  "ones that answer with a picture (add --ignore-cache to re-ask one "
+                  "that already refused).")
         if media:
             print("\nThrough GoModel's /p/<provider>/… passthrough (media providers):")
             for name, prov in sorted(media.items()):
@@ -517,7 +561,7 @@ def main(argv: Optional[List[str]] = None) -> None:
                     print(f"    model {model['id']}: {model.get('description', '')[:100]}")
         return
 
-    kind, name = choose_target(args, config, media)
+    kind, name = choose_target(args, config, media, cache)
     dest = args.out or f"{name.replace('/', '-').replace(':', '-')}-" \
                        f"{int(time.time())}.png"
 

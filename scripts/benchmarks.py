@@ -28,9 +28,10 @@ import re
 import requests
 
 from sync_config import BENCHMARKS, VM_BENCHMARK_RANKING, VM_RANKING_DEFAULT, VM_STRATEGY_DEFAULT, VM_FALLBACK_APPEND
-from providers import (is_image_model, is_vm_excluded, build_image_vms,
+from providers import (is_image_model, is_vm_excluded, build_image_vms, load_cache,
                        CLIENT_TIER_SEGMENTS, IMAGE_SUFFIX)
-from sync import load_config, save_config, ensure_virtual_models, normalize_model_id, rule, C, reload_after_write
+from sync import (load_config, save_config, ensure_virtual_models, normalize_model_id,
+                  rule, C, reload_after_write, DEFAULT_CACHE)
 
 
 # --------------------------------------------------------------------------- #
@@ -832,6 +833,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sources", type=str, help="Comma-separated benchmark source names")
     p.add_argument("--list-sources", action="store_true")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--cache-file", type=Path, default=None,
+                   help="Probe cache holding the image draw verdicts (default: the "
+                        "project's probe_cache.json) — an `-image` pool is built from "
+                        "that evidence, so this CLI needs to read it")
     # The same auto-reload the sync paths get: this CLI writes GoModel's
     # config.yaml too, and the gateway only reads that file at start or on
     # `gomodel --reload`.
@@ -851,6 +856,7 @@ def main() -> None:
         return
 
     config = load_config(args.config)
+    cache = load_cache(args.cache_file or DEFAULT_CACHE)
 
     sources = None
     if args.sources:
@@ -868,7 +874,7 @@ def main() -> None:
     # `sync.py --benchmarks` does the same: this file creates VMs, so the
     # `-image` siblings have to be rebuilt here too, or running this CLI on its
     # own would leave the new pools with no image equivalent until the next sync.
-    image_count = build_image_vms(config)
+    image_count = build_image_vms(config, cache)
 
     if not args.dry_run and results:
         save_config(config, args.config, header_lines=[
