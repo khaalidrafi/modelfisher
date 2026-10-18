@@ -1,0 +1,84 @@
+#+title: LLMFisher — session handoff
+#+date: <2026-10-18 Sun>
+
+This file exists so a fresh agent (anywhere) can pick this project up cold.
+The real spec is [[file:AGENTS.md][AGENTS.md]] — read it first; this is only the
+"where do we stand right now" layer it cannot carry.
+
+* State as of this commit
+:PROPERTIES:
+:ID: handoff-state
+:END:
+
+- All 708 offline tests pass: =uv run python -m pytest scripts/ -q=.
+- The gateway (enterpilot/gomodel v0.1.99) is LIVE with the tuned env block in
+  [[file:docker-compose.yml][docker-compose.yml]]; =/v1/models= serves 161 models and a
+  =free= chat call answers through gemini.
+- =config/config.yaml= was re-synced today: providers + cross-provider VMs +
+  aa/arena benchmarks re-ranked + agents configs written; the gateway
+  auto-reloaded.
+- No =-image= pool holds a generator: on this account there is no working free
+  image route (measured 2026-10-09; see AGENTS.md rule 4 of
+  "Image-generation models"). =gmi-image= expired 2026-10-08 and was purged.
+
+** The compose gotcha that bit this session
+
+The first tuning pass wrote duration strings (=CACHE_REFRESH_INTERVAL=60s=,
+=HTTP_TIMEOUT=20s=) into environment values the GoModel source parses as PLAIN
+INT SECONDS — the gateway crash-looped on startup. Fixed and commented at the
+block. Rule for anyone editing it: check the field type in
+[[https://github.com/ENTERPILOT/GoModel/tree/main/config][the GoModel config package]]
+before adding a knob; =HTTP_MAX_IDLE_CONNS= / =HTTP_MAX_CONNS_PER_HOST=, which
+that pass also invented, do not exist at all.
+
+* Uncommitted-then-committed stack (previous sessions, now in git)
+
+- Harness-only models: =<provider>-harness= VMs, detection by probe wording,
+  subtraction from every shared pool and client list (AGENTS.md
+  "Harness-only models").
+- Per-model context limits in agent configs (groq/* gets 16384, not 128000).
+- StepFun TPM 429 ("request limited TPM reached") classified
+  free-but-quota-spent, so a spent minute does not fail a free leg.
+- OpenCode Zen flipped to =client_only= (6 of 7 ids 403 through the gateway).
+- =scripts/= bind-mounted into the container — code edits need no rebuild.
+- The 429 period-quota rule, keyless providers, =-image= pools gated on a real
+  draw — all documented in AGENTS.md with their measurements.
+
+* Open work
+
+** TODO Settle the Hy Image campaign: 402 vs the extended date
+The page still said 2026-10-01 while the user's notice said 2026-10-08; a draw
+answered 402 on 2026-10-04 through the gateway AND --direct. Entry now expired
+and purged; decide whether to re-declare if GMI honors the extension.
+
+** TODO Hunt and enumerate real bugs in the image feature code
+The feature is live-verified and covered by =scripts/test_image_models.py=, but
+task #35 was never worked through.
+
+** TODO Fix scoped sync narrowing global pools (task #56)
+A =--providers x= run rewrites the aggregate pools from only that provider's
+models unless resume state protects them; commit 834a993 was the cleanup of one
+such config. Root cause not settled.
+
+** TODO Fish the verified shortlist into PROVIDERS once the user names which (task #48)
+The 2026-10-07 deep pass left 28 leads (12 keyless listings, 1 keyless chat
+host) in the discovery report; none adopted without the user choosing.
+
+** TODO Decide: warn about the evaporating config leg, or refuse to write it (task #54)
+Container runs write =/root/.config/...= paths that die with =--rm=. It currently
+warns (see AGENTS.md dotfiles section); whether to refuse outright is open.
+
+** TODO hy-image.el wiring for hy-image-v3.5-preview (tasks #6, #7, #10)
+Blocked on the campaign above; the payload-options probe was never finished.
+
+* Conventions a new agent must keep
+
+- Branch =ai/main= is the working branch; never commit directly to =main=.
+- Commit small, one model per commit, author =MODEL <MODEL@PROVIDER>+
+  =Co-authored-by:= trailers (see ~/.qoder/AGENTS.md).
+- =.agent-org/= holds session transcripts that can contain LIVE KEYS —
+  gitignored, never publish it. =.env= likewise.
+- Canonical run form: =docker compose run --rm llmfisher <sync-flags>=
+  (entrypoint prefixes =llmfisher sync=; keys come from =.env= via =env_file=).
+- Inside the container the gateway is =http://gomodel:8080=, not localhost.
+- AI-REVIEW.org documents what a human should review after AI work.
