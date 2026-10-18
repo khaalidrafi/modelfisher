@@ -1,8 +1,9 @@
 # GoModel config.yaml
-# Last auto-updated (sync.py): 2026-10-18T17:05:39.986567
-# Providers synced: ollama-cloud
+# Last auto-updated (sync.py): 2026-10-18T20:43:25.681809
+# Providers synced: bai, cloudflare, gemini, gmi, groq, jev, kilo, ollama-cloud, opencode, openrouter, tokenharbor, zai
 # Cross-provider virtual models: 19
 # Image-generation pools: 0 model(s)
+# Multimodal virtual models: 22
 # Auto-managed by sync.py
 providers:
   cloudflare:
@@ -476,6 +477,13 @@ virtual_models:
   - model: kilo/poolside/laguna-xs-2.1:free
   - model: kilo/reflection/beam-free
   - model: kilo/xingchen-agi/xing4.0-29b-a4b:free
+  - model: ollama-cloud/beam
+  - model: ollama-cloud/gemma4:31b
+  - model: ollama-cloud/gpt-oss:120b
+  - model: ollama-cloud/gpt-oss:20b
+  - model: ollama-cloud/nemotron-3-nano:30b
+  - model: ollama-cloud/nemotron-3-super
+  - model: ollama-cloud/nemotron-3-ultra
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -488,13 +496,6 @@ virtual_models:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
-  - model: ollama-cloud/beam
-  - model: ollama-cloud/gemma4:31b
-  - model: ollama-cloud/gpt-oss:120b
-  - model: ollama-cloud/gpt-oss:20b
-  - model: ollama-cloud/nemotron-3-nano:30b
-  - model: ollama-cloud/nemotron-3-super
-  - model: ollama-cloud/nemotron-3-ultra
 - source: cloudflare
   description: All working cloudflare models
   strategy: failover
@@ -725,6 +726,30 @@ virtual_models:
   strategy: failover
   targets:
   - model: gmi/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16
+- source: gemma-4-31b-it
+  description: '[cross-provider] gemma-4-31b-it across gemini, openrouter'
+  strategy: failover
+  targets:
+  - model: gemini/gemma-4-31b-it
+  - model: openrouter/google/gemma-4-31b-it:free
+- source: nemotron-3.5-super-vl
+  description: '[cross-provider] nemotron-3.5-super-vl across kilo, openrouter'
+  strategy: failover
+  targets:
+  - model: openrouter/nvidia/nemotron-3.5-super-vl:free
+  - model: kilo/nvidia/nemotron-3.5-super-vl:free
+- source: xing4.0-29b-a4b
+  description: '[cross-provider] xing4.0-29b-a4b across kilo, openrouter'
+  strategy: failover
+  targets:
+  - model: openrouter/xingchen-agi/xing4.0-29b-a4b:free
+  - model: kilo/xingchen-agi/xing4.0-29b-a4b:free
+- source: beam
+  description: '[cross-provider] beam across kilo, ollama-cloud'
+  strategy: failover
+  targets:
+  - model: ollama-cloud/beam
+  - model: kilo/reflection/beam-free
 - source: multimodal
   description: Models supporting multimodal (image) input
   strategy: failover
@@ -751,30 +776,6 @@ virtual_models:
   - model: openrouter/nvidia/nemotron-3.5-super-vl:free
   - model: openrouter/openrouter/free
   - model: zai/glm-4.6v-flash
-- source: gemma-4-31b-it
-  description: '[cross-provider] gemma-4-31b-it across gemini, openrouter'
-  strategy: failover
-  targets:
-  - model: gemini/gemma-4-31b-it
-  - model: openrouter/google/gemma-4-31b-it:free
-- source: nemotron-3.5-super-vl
-  description: '[cross-provider] nemotron-3.5-super-vl across kilo, openrouter'
-  strategy: failover
-  targets:
-  - model: openrouter/nvidia/nemotron-3.5-super-vl:free
-  - model: kilo/nvidia/nemotron-3.5-super-vl:free
-- source: xing4.0-29b-a4b
-  description: '[cross-provider] xing4.0-29b-a4b across kilo, openrouter'
-  strategy: failover
-  targets:
-  - model: openrouter/xingchen-agi/xing4.0-29b-a4b:free
-  - model: kilo/xingchen-agi/xing4.0-29b-a4b:free
-- source: beam
-  description: '[cross-provider] beam across kilo, ollama-cloud'
-  strategy: failover
-  targets:
-  - model: ollama-cloud/beam
-  - model: kilo/reflection/beam-free
 - source: aa-intelligence
   description: Ranked by AA intelligence (26 models) + fallback 'free'
   strategy: failover
