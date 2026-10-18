@@ -1394,6 +1394,19 @@ class TestImageVerificationGate:
             "gemini/gemini-3-pro-image",
             "cloudflare/@cf/black-forest-labs/nano-banana"])
 
+    def test_a_loopback_gateway_is_resolved_for_the_environment_that_runs(self, monkeypatch):
+        """The measured mistake, in the phase that spent real quota because of it:
+        `--image-gateway http://localhost:8080` inside `docker compose run` refuses
+        the connection, so every draw "fails" without any model being asked."""
+        calls = patch_post(monkeypatch, [Post({"data": [{"url": "u"}]})])
+        monkeypatch.setattr("sync.in_container", lambda: True)
+        args = SimpleNamespace(probe_images=True, delay=0, dry_run=False,
+                               image_gateway="http://localhost:8080", image_key="k",
+                               timeout=30, cache_file=Path("/tmp/no-cache.json"))
+        attempted, _ = p.verify_image_models(drawn_config(), empty_cache(), args)
+        assert attempted and all(c["url"].startswith("http://gomodel:8080")
+                                 for c in calls)
+
     def test_a_provider_excluded_from_every_pool_is_never_drawn(self, monkeypatch):
         """A media provider (gmi-image) lives on the passthrough; drawing it here
         would test the wrong route and cost a real generation for nothing."""
@@ -1467,3 +1480,35 @@ def test_list_names_the_generators_that_have_never_drawn(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "never drawn" in out and "--probe-images" in out
     assert "gemini/gemini-3-pro-image" in out
+
+
+# --------------------------------------------------------------------------- #
+# Which gateway a CLI run points at — the same localhost/gomodel split measured
+# 2026-10-18: inside `docker compose run` the gateway answers to the service
+# name, and `localhost:8080` (the value every client config correctly uses) is
+# refused. AGENTS.md used to tell the reader to pass `--gateway` by hand.
+# --------------------------------------------------------------------------- #
+
+class TestImageCLIGateway:
+
+    def test_a_container_run_needs_no_gateway_flag(self, monkeypatch):
+        monkeypatch.setattr("sync.in_container", lambda: True)
+        monkeypatch.delenv("GOMODEL_BASE_URL", raising=False)
+        assert img_mod.parse_args(["--list"]).gateway == "http://gomodel:8080"
+
+    def test_a_hand_typed_loopback_gateway_is_made_reachable_too(self, monkeypatch):
+        monkeypatch.setattr("sync.in_container", lambda: True)
+        args = img_mod.parse_args(["--gateway", "http://localhost:8080", "--list"])
+        assert args.gateway == "http://gomodel:8080"
+
+    def test_on_the_host_the_default_stays_localhost(self, monkeypatch):
+        """The swap is a container fact, not a preference: a host run must keep the
+        address its own gateway listens on."""
+        monkeypatch.setattr("sync.in_container", lambda: False)
+        monkeypatch.delenv("GOMODEL_BASE_URL", raising=False)
+        assert img_mod.parse_args(["--list"]).gateway == "http://localhost:8080"
+
+    def test_an_explicit_base_url_env_is_respected_in_both_directions(self, monkeypatch):
+        monkeypatch.setattr("sync.in_container", lambda: False)
+        monkeypatch.setenv("GOMODEL_BASE_URL", "https://gw.enterpilot.io")
+        assert img_mod.parse_args(["--list"]).gateway == "https://gw.enterpilot.io"

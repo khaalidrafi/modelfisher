@@ -1440,25 +1440,31 @@ def test_login_usage_lists_the_known_sites(monkeypatch):
 # The TypeSafe registry: sync_config.py decides which model does the judging
 # --------------------------------------------------------------------------- #
 
-def test_typesafe_registry_is_user_editable_config():
+def test_typesafe_registry_is_user_editable_config(monkeypatch):
     """The model choice belongs in the one file a person edits, not in discovery.py."""
     import sync_config as sc
 
     cfg = sc.TYPESAFE
     for key in ("base_url", "api_key_env", "model", "batch_size", "timeout", "retries"):
         assert key in cfg, f"TYPESAFE is missing {key!r}"
-    # The configured model must be one of the names the block itself documents.
-    assert cfg["model"] in cfg["models"]
     # Only a name, never a value: the key lives in the environment.
     assert cfg["api_key_env"].isupper() and cfg["api_key_env"].endswith("KEY")
-    # api_root() appends /v1/systemone, so the block must hold a bare root — a
-    # trailing /v1 here would ask a host that does not exist.
-    root = cfg["base_url"].rstrip("/")
-    assert root.startswith("http") and not root.endswith("/v1")
     # Whatever it names must be a model the block itself documents: a name nobody
     # wrote down is a typo waiting to cost a whole pass.
     assert cfg["model"] in cfg["models"]
     assert isinstance(cfg["batch_size"], int) and cfg["batch_size"] >= 1
+    # discovery.py appends its own endpoint path, so a base_url has to reach
+    # exactly one host root whichever spelling it was written in: OpenRouter's
+    # root is documented as `…/api/v1` and the gateway's as `…:8080`, and both
+    # must land on one `/v1/systemone` rather than `/v1/v1/systemone`. Asked of
+    # the code, because forbidding one shape in the file would only teach a
+    # person to write the other wrong.
+    monkeypatch.setattr("sync.in_container", lambda: False)
+    urls = [r["url"] for r in d.routes()]
+    assert urls, "the registry configures no route at all"
+    for url in urls:
+        assert url.startswith("http") and not url.endswith("/v1")
+        assert (url + d.SYSTEMONE_PATH).count("/v1/") == 1
 
 
 def test_the_key_and_the_model_name_match_the_host_they_are_sent_to():
@@ -1507,8 +1513,277 @@ def test_env_model_override_beats_the_registry(monkeypatch):
     assert d.resolve_model() == "jev-latest"
 
 
+# --------------------------------------------------------------------------- #
+# Jev across providers: TYPESAFE["routes"] is an ORDERED list, each entry a
+# host + key env + model-name triple, tried in turn until one answers.
+#
+# Why the shape is a list of triples rather than one base_url: the three hosts
+# that serve Jev from this account were each measured, and each wants a
+# different credential AND a different name shape —
+#   gateway (GoModel /v1/systemone)  GOMODEL_MASTER_KEY   jev/jev-1.13.0
+#   api.typesafe.ai                 TYPESAFE_API_KEY      jev-1.13.0
+#   openrouter.ai/api               OPENROUTER_API_KEY    typesafe/jev-1.13
+# Mixing them is not a warning-level mistake: a bare name at the gateway and a
+# prefixed name at TypeSafe both answer 400. So a route carries all three, and
+# a fallback hop moves to a host whose own triple it uses — it cannot re-pair
+# the failed route's name with the next host's key.
+# --------------------------------------------------------------------------- #
+
+def _recorded_posts(monkeypatch, replies):
+    """Replay one reply per POST, in order, and record exactly what went out."""
+    sent = []
+    remaining = list(replies)
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.append({"url": url, "headers": headers or {}, "body": json})
+        if remaining:
+            return remaining.pop(0)
+        return MagicMock(status_code=500, text="out of replies", headers={})
+
+    monkeypatch.setattr(d.requests, "post", post)
+    return sent
+
+
+def _ok(model="jev-1.13.0"):
+    return MagicMock(status_code=200, headers={}, json=lambda: {
+        "model": model, "answers": {"q": {"type": "noul", "noul": 0.7}},
+        "usage": {"input_tokens": 12}})
+
+
+def test_a_registry_with_no_routes_key_is_one_route_from_the_legacy_triple(monkeypatch):
+    """An older sync_config.py (or FAKE_TYPESAFE in this file) must keep working
+    with no edit: the block's own base_url/api_key_env/model form the only route."""
+    monkeypatch.setattr(d, "typesafe_registry", lambda: dict(FAKE_TYPESAFE))
+    route = d.routes()[0]
+    assert route["url"] == "https://jev.invalid"
+    assert route["api_key_env"] == "TYPESAFE_API_KEY"
+    assert route["model"] == "jev-1.13.0"
+
+
+def test_a_route_inherits_what_it_does_not_name(monkeypatch):
+    """A route may say only what differs from the block — the key env and the
+    retry budget are usually shared, and repeating them three times is drift."""
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {
+        "routes": [{"base_url": "http://localhost:8080"}],
+        "api_key_env": "GOMODEL_MASTER_KEY", "model": "jev/jev-1.13.0",
+        "batch_size": 8, "timeout": 7, "retries": 3})
+    route = d.routes()[0]
+    assert route["api_key_env"] == "GOMODEL_MASTER_KEY"
+    assert route["model"] == "jev/jev-1.13.0"
+
+
+def test_the_routes_are_tried_in_order_and_the_first_that_answers_wins(monkeypatch):
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"label": "gateway", "base_url": "http://gw.invalid",
+         "api_key_env": "GOMODEL_MASTER_KEY", "model": "jev/jev-1.13.0"},
+        {"label": "typesafe", "base_url": "https://api.typesafe.ai",
+         "api_key_env": "TYPESAFE_API_KEY", "model": "jev-1.13.0"}],
+        "batch_size": 8, "timeout": 7, "retries": 1})
+    monkeypatch.setenv("GOMODEL_MASTER_KEY", "gw")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts")
+    sent = _recorded_posts(monkeypatch, [
+        MagicMock(status_code=404, text="no such model", headers={}), _ok("jev-1.13.0")])
+    assert d.system_one("state", {"q": d.Noul("q?")})["q"] == pytest.approx(0.7)
+    assert [p["url"] for p in sent] == ["http://gw.invalid/v1/systemone",
+                                        "https://api.typesafe.ai/v1/systemone"]
+    # Each hop carries its OWN key and name: no cross-pairing of host and model.
+    assert sent[0]["headers"]["Authorization"] == "Bearer gw"
+    assert sent[0]["body"]["model"] == "jev/jev-1.13.0"
+    assert sent[1]["headers"]["Authorization"] == "Bearer ts"
+    assert sent[1]["body"]["model"] == "jev-1.13.0"
+
+
+def test_a_route_with_no_credential_is_never_asked(monkeypatch):
+    """A missing key is not a failure to report per attempt — it means the route
+    cannot be used at all, and POSTing without a key would spend a round trip and
+    print a 401 that looks like a bad key rather than an absent one."""
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"base_url": "http://gw.invalid", "api_key_env": "GOMODEL_MASTER_KEY",
+         "model": "jev/jev-1.13.0"},
+        {"base_url": "https://api.typesafe.ai", "api_key_env": "TYPESAFE_API_KEY",
+         "model": "jev-1.13.0"}], "batch_size": 8, "timeout": 7, "retries": 1})
+    monkeypatch.delenv("GOMODEL_MASTER_KEY", raising=False)
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts")
+    sent = _recorded_posts(monkeypatch, [_ok()])
+    assert d.system_one("state", {"q": d.Noul("q?")})["q"] == pytest.approx(0.7)
+    assert len(sent) == 1 and sent[0]["url"].startswith("https://api.typesafe.ai")
+
+
+def test_no_usable_route_prints_the_variables_it_asked_for_and_returns_none(monkeypatch, capsys):
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"base_url": "http://gw.invalid", "api_key_env": "GOMODEL_MASTER_KEY"},
+        {"base_url": "https://api.typesafe.ai", "api_key_env": "TYPESAFE_API_KEY"}],
+        "batch_size": 8, "timeout": 7, "retries": 1})
+    sent = _recorded_posts(monkeypatch, [])
+    assert d.system_one("state", {"q": d.Noul("q?")}) is None
+    assert sent == []
+    out = capsys.readouterr().out
+    assert "GOMODEL_MASTER_KEY" in out and "TYPESAFE_API_KEY" in out
+
+
+def test_every_route_failing_degrades_to_none_rather_than_raising(monkeypatch, capsys):
+    """Discovery is a bonus. Three hosts refusing is three lines of evidence, not
+    a crash in the middle of a sync."""
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"label": "gateway", "base_url": "http://a.invalid", "api_key_env": "K1"},
+        {"label": "typesafe", "base_url": "http://b.invalid", "api_key_env": "K2"},
+        {"label": "openrouter", "base_url": "http://c.invalid", "api_key_env": "K3"}],
+        "batch_size": 8, "timeout": 7, "retries": 1})
+    monkeypatch.setenv("K1", "1")
+    monkeypatch.setenv("K2", "2")
+    monkeypatch.setenv("K3", "3")
+    sent = _recorded_posts(monkeypatch, [
+        MagicMock(status_code=400, text="no such model", headers={}),
+        MagicMock(status_code=500, text="boom", headers={}),
+        MagicMock(status_code=401, text="denied", headers={})])
+    assert d.system_one("state", {"q": d.Noul("q?")}) is None
+    assert len(sent) == 3                      # each host tried exactly once
+    out = capsys.readouterr().out
+    for label in ("gateway", "typesafe", "openrouter"):
+        assert label in out                    # and each failure names its route
+
+
+def test_a_gateway_route_is_resolved_to_the_url_this_environment_can_reach(monkeypatch):
+    """The measured compose failure: the registry says `http://localhost:8080`,
+    which is refused inside the container, so a whole discovery pass lost its AI
+    layer with only a skip line to show for it."""
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"base_url": "http://localhost:8080", "api_key_env": "GOMODEL_MASTER_KEY",
+         "model": "jev/jev-1.13.0"}], "batch_size": 8, "timeout": 7, "retries": 1})
+    monkeypatch.setenv("GOMODEL_MASTER_KEY", "gw")
+    monkeypatch.setattr("sync.in_container", lambda: True)
+    sent = _recorded_posts(monkeypatch, [_ok()])
+    d.system_one("state", {"q": d.Noul("q?")})
+    assert sent[0]["url"] == "http://gomodel:8080/v1/systemone"
+
+
+def test_an_explicit_remote_route_is_never_rewritten_inside_the_container(monkeypatch):
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"base_url": "https://api.typesafe.ai", "api_key_env": "TYPESAFE_API_KEY",
+         "model": "jev-1.13.0"}], "batch_size": 8, "timeout": 7, "retries": 1})
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts")
+    monkeypatch.setattr("sync.in_container", lambda: True)
+    assert d.routes()[0]["url"] == "https://api.typesafe.ai"
+
+
+def test_a_base_url_that_names_the_version_root_is_not_doubled(monkeypatch):
+    """`https://openrouter.ai/api/v1` is how every provider entry in
+    sync_config.py writes its root, and this module appends `/v1/systemone` — so
+    without the strip the request goes to `/api/v1/v1/systemone` and answers a 404
+    that reads like a dead host."""
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"base_url": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY",
+         "model": "typesafe/jev-1.13"}], "batch_size": 8, "timeout": 7, "retries": 1})
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or")
+    assert d.routes()[0]["url"] == "https://openrouter.ai/api"
+    sent = _recorded_posts(monkeypatch, [_ok("typesafe/jev-1.13")])
+    d.system_one("state", {"q": d.Noul("q?")})
+    assert sent[0]["url"] == "https://openrouter.ai/api/v1/systemone"
+
+
+def test_a_root_that_is_only_a_host_keeps_its_shape(monkeypatch):
+    """The strip is a suffix rule, not a path rule: `/v1` inside a longer path, or
+    no `/v1` at all, must come back exactly as written."""
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"base_url": "http://localhost:8080", "api_key_env": "GOMODEL_MASTER_KEY"},
+        {"base_url": "https://api.example.com/v1/je", "api_key_env": "GOMODEL_MASTER_KEY"}],
+        "batch_size": 8, "timeout": 7, "retries": 1})
+    monkeypatch.setenv("GOMODEL_MASTER_KEY", "gw")
+    assert [r["url"] for r in d.routes()] == ["http://localhost:8080",
+                                              "https://api.example.com/v1/je"]
+
+
+# --- the real registry: what this account is configured to do -------------- #
+
+def test_the_configured_routes_are_the_hosts_measured_to_serve_jev():
+    """Each triple below was put to the live host on 2026-10-18; a route that no
+    measurement backs is a guess in the file a person has to re-derive."""
+    import sync_config as sc
+    routes = sc.TYPESAFE["routes"]
+    hosts = [r["base_url"] for r in routes]
+    assert hosts == ["http://localhost:8080",        # GoModel native /v1/systemone
+                     "https://api.typesafe.ai",      # TypeSafe direct
+                     "https://openrouter.ai/api/v1"]  # publisher-scoped, billed
+    assert [r["api_key_env"] for r in routes] == ["GOMODEL_MASTER_KEY",
+                                                 "TYPESAFE_API_KEY",
+                                                 "OPENROUTER_API_KEY"]
+    assert [r["model"] for r in routes] == ["jev/jev-1.13.0", "jev-1.13.0",
+                                            "typesafe/jev-1.13"]
+
+
+def test_the_gateway_route_is_first_because_it_keeps_the_audit_trail():
+    """Through GoModel every judgment lands in the gateway's usage trail and its
+    cost resolves against config.yaml metadata; the direct hops are the fallback,
+    so they must not be the default."""
+    import sync_config as sc
+    first = sc.TYPESAFE["routes"][0]
+    assert first["api_key_env"] == "GOMODEL_MASTER_KEY"
+    assert first["model"].startswith("jev/")
+
+
+def test_every_route_carries_the_name_shape_its_own_host_answers_to():
+    """The pairing rule, applied per route instead of to one global triple:
+    a gateway wants `provider/name`, TypeSafe's API wants a bare name, OpenRouter
+    wants `publisher/name`. A route that breaks its own shape fails every
+    judgment with a 400 that reads like an auth problem."""
+    import sync_config as sc
+    for route in sc.TYPESAFE["routes"]:
+        host, name = route["base_url"], route["model"]
+        if "api.typesafe.ai" in host:
+            assert "/" not in name, f"{host} refuses a prefixed name"
+            assert route["api_key_env"] == "TYPESAFE_API_KEY"
+        else:
+            assert "/" in name, f"{host} needs the name to say which provider"
+            assert route["api_key_env"] != "TYPESAFE_API_KEY", \
+                f"{host} is not authenticated by TypeSafe's own key"
+
+
+def test_the_names_the_gateway_route_asks_for_are_declared_on_the_jev_provider():
+    """GoModel resolves a System One cost against config.yaml `metadata.pricing`
+    and Jev is in no upstream catalog, so an undeclared name answers and is billed
+    as if it were free — the measurement that found this (`jev/jev-preview` →
+    jev-1.14.0) was only true because the id was declared here first."""
+    import sync_config as sc
+    declared = {m["id"] for m in sc.PROVIDERS["jev"]["models"]}
+    gateway = [r for r in sc.TYPESAFE["routes"]
+               if r["api_key_env"] == "GOMODEL_MASTER_KEY"]
+    assert gateway, "the gateway route is the one that bills through this config"
+    for route in gateway:
+        # `provider/id` is the gateway shape; a bare name here would be refused
+        # outright (400), so this route is always prefixed by construction.
+        name = route["model"].split("/", 1)[-1]
+        assert name in declared, f"{name} answers through the gateway but is undeclared"
+
+
+def test_a_check_reports_each_route_it_tried(monkeypatch, capsys):
+    """`--list-typesafe` is the command a person runs to answer "which of my
+    providers actually serve Jev, right now", so it has to show one row per route
+    rather than only the first."""
+    monkeypatch.setattr(d, "typesafe_registry", lambda: {"routes": [
+        {"label": "gateway", "base_url": "http://a.invalid", "api_key_env": "K1",
+         "model": "jev/jev-1.13.0"},
+        {"label": "typesafe", "base_url": "http://b.invalid", "api_key_env": "K2",
+         "model": "jev-1.13.0"}],
+        "batch_size": 8, "timeout": 7, "retries": 1,
+        "models": {"jev/jev-1.13.0": "pinned build"}})
+    monkeypatch.setenv("K1", "1")
+    monkeypatch.delenv("K2", raising=False)
+    monkeypatch.setattr(d, "list_models", lambda route=None: [])
+    monkeypatch.setattr(d.requests, "post",
+                        lambda url, headers=None, json=None, timeout=None: _ok())
+    d.print_typesafe_models()
+    out = capsys.readouterr().out
+    assert "gateway" in out and "typesafe" in out
+    assert "K2" in out                          # the key the second row needs
+
+
 def _jev_post(monkeypatch, replies):
-    """Capture what discovery sends and replay one or more HTTP replies."""
+    """Capture what discovery sends and replay one or more HTTP replies.
+
+    The base_url keeps its trailing `/v1` on purpose: that is how every provider
+    entry in sync_config.py writes its root, and discovery.py must append its
+    endpoint to the HOST, not double the version path.
+    """
     import sync_config as sc
     monkeypatch.setattr(d, "typesafe_registry", lambda: dict(sc.TYPESAFE))
     monkeypatch.setattr(d, "typesafe_registry", lambda: {"base_url": "https://jev.invalid/v1",
@@ -1534,7 +1809,7 @@ def test_configured_base_url_model_and_timeout_reach_the_request(monkeypatch):
                       "usage": {"input_tokens": 40, "output_tokens": 1}})])
     answers = d.system_one("state", {"q": d.Noul("question?")})
     assert answers["q"] == pytest.approx(0.8)
-    assert sent[0]["url"] == "https://jev.invalid/v1/v1/systemone"
+    assert sent[0]["url"] == "https://jev.invalid/v1/systemone"
     assert sent[0]["body"]["model"] == "jev-1.13.0"
     assert sent[0]["timeout"] == 7
     assert sent[0]["headers"]["Authorization"] == "Bearer key123"
@@ -1606,6 +1881,11 @@ def test_the_registry_judges_on_the_gateway(monkeypatch):
     # This suite redirects Jev at a fake host everywhere else; here the real block is
     # the thing under test, so put it back and hand it a key of its own naming.
     monkeypatch.setattr(d, "typesafe_registry", lambda: dict(sc.TYPESAFE))
+    # The host's view: `localhost:8080` is this machine's gateway there, and
+    # discovery.py would otherwise rewrite it to the compose service name. Which
+    # of the two the run is in is pinned here rather than inherited, so the
+    # assertion below means the same thing on a laptop and in `compose run`.
+    monkeypatch.setattr("sync.in_container", lambda: False)
     monkeypatch.setenv(sc.TYPESAFE["api_key_env"], "gw-test-key")
     sent = []
     monkeypatch.setattr(d.requests, "post",
@@ -1629,6 +1909,7 @@ def test_a_base_url_of_an_environment_variable_is_expanded(monkeypatch):
     monkeypatch.setattr(d, "typesafe_registry",
                         lambda: dict(FAKE_TYPESAFE, base_url="$MY_GATEWAY"))
     monkeypatch.setenv("MY_GATEWAY", "http://127.0.0.1:9999")
+    monkeypatch.setattr("sync.in_container", lambda: False)
     assert d.api_root(d.SYSTEMONE_PATH) == "http://127.0.0.1:9999/v1/systemone"
 
 
@@ -1709,7 +1990,7 @@ def test_list_models_asks_the_account(monkeypatch):
                              "description": "newest"}]}))
     models = d.list_models()
     assert [m["name"] for m in models] == ["jev-latest", "jev-preview"]
-    assert got[0][0] == "https://jev.invalid/v1/v1/models"
+    assert got[0][0] == "https://jev.invalid/v1/models"
     assert got[0][1]["Authorization"] == "Bearer key123"
 
 
@@ -1763,12 +2044,15 @@ def test_list_typesafe_reports_the_registry_and_the_answering_version(monkeypatc
                         lambda: dict(FAKE_TYPESAFE, base_url="http://localhost:8080"))
     monkeypatch.setenv("TYPESAFE_API_KEY", "k")
     monkeypatch.setattr(d, "list_models",
-                        lambda: [{"name": "jev/jev-latest"}, {"name": "jev/jev-other"},
-                                 {"name": "groq/llama-3.3-70b"}, {"name": "free"}])
+                        lambda route=None: [{"name": "jev/jev-latest"},
+                                            {"name": "jev/jev-other"},
+                                            {"name": "groq/llama-3.3-70b"},
+                                            {"name": "free"}])
     monkeypatch.setattr(d, "check_model",
-                        lambda model=None: {"requested": model or d.resolve_model(),
-                                            "answered_with": "jev-1.13.0",
-                                            "input_tokens": 312})
+                        lambda model=None, route=None: {
+                            "requested": model or d.resolve_model(),
+                            "answered_with": "jev-1.13.0",
+                            "input_tokens": 312})
     d.print_typesafe_models()
     out = capsys.readouterr().out
     assert "jev-1.13.0" in out                       # what actually judged
@@ -1857,6 +2141,18 @@ def test_a_block_with_nothing_to_read_costs_nothing(monkeypatch):
                "urls": ["https://api.bare.dev/v1"]}]
     assert d.enrich_with_agent(blocks, set(), d.agent_config(), 6, "chromium") == 0
     called.assert_not_called()
+
+
+def test_the_readers_gateway_is_the_one_this_environment_can_reach(monkeypatch):
+    """`--discover-agent` asked `localhost:8080` whatever the run, so a container
+    pass sent every page to a host that refuses it. The chat reader now shares
+    `sync.gateway_root()` with the image probe: one resolver, one answer."""
+    monkeypatch.setenv("GOMODEL_MASTER_KEY", "k")
+    monkeypatch.delenv("GOMODEL_BASE_URL", raising=False)
+    monkeypatch.setattr("sync.in_container", lambda: True)
+    assert d.gateway_chat_url() == "http://gomodel:8080/v1/chat/completions"
+    monkeypatch.setattr("sync.in_container", lambda: False)
+    assert d.gateway_chat_url() == "http://localhost:8080/v1/chat/completions"
 
 
 def test_the_reader_model_is_asked_through_the_users_gateway(monkeypatch):

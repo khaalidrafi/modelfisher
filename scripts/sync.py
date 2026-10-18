@@ -33,6 +33,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
@@ -102,6 +103,72 @@ def banner() -> None:
 # --------------------------------------------------------------------------- #
 # Common helpers (shared across providers, benchmarks and agents domains)
 # --------------------------------------------------------------------------- #
+
+# The gateway's own root, as this code sees it. Two environments run this repo:
+# a host shell (localhost:8080) and `docker compose run`, where the same gateway
+# answers to the service name and localhost is refused. Measured 2026-10-18:
+# http://localhost:8080 -> [Errno 111] Connection refused, http://gomodel:8080
+# -> 200, with /.dockerenv present. compose deliberately does NOT set
+# GOMODEL_BASE_URL, because agents.py turns that variable into the `baseUrl` it
+# writes for host-side clients, where localhost is the only correct value — so
+# the two consumers need the same setting to say different things, and the
+# environment has to decide which one this run is in.
+DEFAULT_GATEWAY_ROOT = "http://localhost:8080"
+CONTAINER_GATEWAY_HOST = "gomodel"          # docker-compose.yml's service name
+CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
+# `localhost` in its several spellings, and nothing else. A real hostname or an
+# LAN address is somebody's actual gateway and must never become a service name.
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
+def in_container() -> bool:
+    """True when this process runs inside a container rather than on the host.
+
+    The two marker files are what the runtimes leave behind — no env var for a
+    person to set wrong, no hostname to guess. Podman writes the other one, so
+    both are checked.
+    """
+    return any(Path(marker).exists() for marker in CONTAINER_MARKERS)
+
+
+def _is_loopback(host: str) -> bool:
+    return host in _LOOPBACK_HOSTS or host.startswith("127.")
+
+
+def container_aware_gateway_url(url: str) -> str:
+    """Rewrite a loopback gateway URL to the compose service name, in a container.
+
+    Idempotent and narrow: outside a container, or for any host that is not
+    loopback, or for anything unparsable, the string comes back unchanged. Only
+    the host is replaced, so a mapped port (or a path) survives.
+
+    Applied at the places that *call* the gateway — which is why agents.py is not
+    one of them: a client config written for the host must keep `localhost`, and
+    `gomodel` would not resolve there.
+    """
+    if not url or not in_container():
+        return url
+    parts = urlsplit(url)
+    if not _is_loopback((parts.hostname or "").lower()):
+        return url
+    netloc = CONTAINER_GATEWAY_HOST
+    if parts.port:
+        netloc = f"{netloc}:{parts.port}"
+    return urlunsplit((parts.scheme or "http", netloc, parts.path,
+                       parts.query, parts.fragment))
+
+
+def gateway_root() -> str:
+    """Base URL of the GoModel gateway, reachable from wherever this is running.
+
+    $GOMODEL_BASE_URL still wins (it is how a remote gateway is named), and the
+    container swap is applied to that value too: a person who types
+    `--gateway http://localhost:8080` inside `docker compose run` means this
+    machine's gateway, and the mistake was common enough to be worth surviving.
+    """
+    configured = (os.environ.get("GOMODEL_BASE_URL") or "").strip()
+    return container_aware_gateway_url(configured or DEFAULT_GATEWAY_ROOT)
+
 
 def sanitize(obj: Any) -> Any:
     """Recursively sanitize YAML output to prevent anchor/alias spam."""
@@ -525,12 +592,12 @@ Examples:
                         "gateway's /v1/images/generations. A probe of a generator IS a "
                         "generation, so this spends the model's own quota and is never "
                         "implicit: without it an `-image` pool holds only generators a "
-                        "previous --probe-images pass proved. Needs GOMODEL_MASTER_KEY; "
-                        "inside `docker compose run` also pass "
-                        "--image-gateway http://gomodel:8080.")
-    p.add_argument("--image-gateway", default=os.environ.get("GOMODEL_BASE_URL") or None,
-                   help="Gateway to draw through with --probe-images "
-                        "(default: $GOMODEL_BASE_URL, else http://localhost:8080)")
+                        "previous --probe-images pass proved. Needs "
+                        "GOMODEL_MASTER_KEY.")
+    p.add_argument("--image-gateway", default=None,
+                   help="Gateway to draw through with --probe-images (default: "
+                        "$GOMODEL_BASE_URL, else localhost:8080 on the host and "
+                        "gomodel:8080 inside `docker compose run`)")
     p.add_argument("--no-benchmarks", action="store_true",
                    help="Skip benchmark sync after provider sync")
     p.add_argument("--no-agents", action="store_true",
@@ -593,7 +660,7 @@ def main() -> None:
         build_cross_provider_vms, purge_provider_references,
         remove_empty_providers, sync_provider,
         build_multimodal_vm, build_image_vms,
-        GOMODEL_KEY_ENV, DEFAULT_IMAGE_GATEWAY,
+        GOMODEL_KEY_ENV,
     )
     from benchmarks import run_benchmarks
     from agents import run_agents
@@ -606,7 +673,10 @@ def main() -> None:
     # clients use — read here rather than in providers.py, so no other phase of
     # this run ever holds a credential it does not need.
     args.image_key = os.environ.get(GOMODEL_KEY_ENV, "")
-    args.image_gateway = args.image_gateway or DEFAULT_IMAGE_GATEWAY
+    # The root is resolved by the same helper the judgment layer uses, so a
+    # container run no longer needs `--image-gateway http://gomodel:8080`
+    # hand-typed to draw anything.
+    args.image_gateway = args.image_gateway or gateway_root()
     # Enable detailed debug logging when --debug is requested.
     if args.debug:
         os.environ["LLMFISHER_DEBUG"] = "1"

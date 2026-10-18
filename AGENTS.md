@@ -57,7 +57,7 @@ uv run python scripts/sync.py --cross-only         # rebuild cross-provider VMs 
 uv run python scripts/sync.py --benchmarks         # benchmark sync only
 uv run python scripts/sync.py --agents             # agent config sync only
 uv run python scripts/sync.py --list-providers     # show configured providers
-uv run python scripts/sync.py --list-typesafe        # which TypeSafe models this key serves
+uv run python scripts/sync.py --list-typesafe        # per Jev route: key, names, and what answers
 uv run python scripts/agents.py                    # agent config sync
 uv run python scripts/benchmarks.py                # benchmark sync
 ```
@@ -537,11 +537,11 @@ Two live findings worth re-checking before doubting the code:
   `navyai` ✗ `403 insufficient_plan` ("Free plan is temporarily paused").
   A picture was drawn through the gateway on the media branch in the same session
   (`--target gmi-image` → 6.5 MB PNG), so the passthrough half is regression-safe.
-- **Inside `docker compose run` the gateway is `http://gomodel:8080`, not
-  `localhost:8080`** — `GOMODEL_BASE_URL` is deliberately *not* set in
-  `docker-compose.yml`, because the agent-config writer turns that variable into
-  the `baseUrl` it hands to host-side clients, where `localhost:8080` is the
-  correct value. So a container-run draw needs `--gateway http://gomodel:8080`.
+- **A container run needs no `--gateway` any more.** Inside `docker compose run` the
+  gateway is `http://gomodel:8080`, not `localhost:8080`, and both `llmfisher image` and
+  `--probe-images` resolve that from `sync.gateway_root()` instead of a default of their
+  own — see "The gateway root is one resolver, not four". A hand-typed
+  `--gateway http://localhost:8080` is rewritten too, so the old reflex still works.
 
 
 ## Sync flow (order matters; orchestrated by `sync.py`)
@@ -633,6 +633,53 @@ line, the frames, and the registry merge. An autouse fixture in that file makes 
 and the gateway is not listening yet, so that pass prints `no running container named like
 'gomodel'` and gomodel then starts and reads the fresh file. `--reload` matters for the
 later, interactive path — any sync run while the gateway is up.
+
+## The gateway root is one resolver, not four (`sync.py → gateway_root`)
+
+**The gateway's base URL is not one string, and every consumer used to have its own
+answer to it.** Two environments run this repo:
+
+| Where the code runs | The gateway is | Measured 2026-10-18 |
+|---|---|---|
+| a host shell (`uv run …`) | `http://localhost:8080` | 200 |
+| `docker compose run` | `http://gomodel:8080` | localhost → `[Errno 111] Connection refused`, gomodel → 200, with `/.dockerenv` present |
+
+`docker-compose.yml` deliberately does **not** set `GOMODEL_BASE_URL`, because
+`agents.py` turns that variable into the `baseUrl` it writes for *host-side* clients,
+where `localhost:8080` is the only value that resolves. So the same setting has to mean
+different things to different consumers, and the environment — not the file — has to
+decide which one this run is in. Three helpers in `sync.py` do it:
+
+- `in_container()` — the two marker files a runtime leaves behind (`/.dockerenv`,
+  Podman's `/run/.containerenv`). No env var a person can set wrong, no hostname guess.
+- `container_aware_gateway_url(url)` — rewrites a **loopback** host to the compose
+  service name, inside a container only. Idempotent and narrow: a real hostname or a LAN
+  address is somebody's actual gateway and never becomes a service name; only the host is
+  replaced, so a mapped port or a path survives.
+- `gateway_root()` — `$GOMODEL_BASE_URL` still wins (that is how a remote gateway is
+  named) and the swap is applied to *that* value too, because a hand-typed
+  `--gateway http://localhost:8080` inside `compose run` means this machine's gateway.
+
+Applied to the places that **call** the gateway: `images.py` (its `--gateway` default,
+resolved at *parse* time so a container run needs no flag), `providers.py →
+verify_image_models` (the `--probe-images` draw), `discovery.py → _route_url` (every Jev
+route whose base is the gateway) and `discovery.py → gateway_chat_url` (the
+`--discover-agent` reader). **Not** `agents.py`: a client config written for the host must
+keep `localhost`, and `gomodel` would not resolve there.
+
+What this replaced: `DEFAULT_IMAGE_GATEWAY` (providers.py), `DEFAULT_GATEWAY` (images.py)
+and `AGENT_BASE_ENV`/`AGENT_BASE_DEFAULT` (discovery.py) — four constants each inventing
+the same answer, and the documented workaround was for the user to type
+`--gateway http://gomodel:8080` by hand. `test_the_gateway_root_is_resolved_in_one_place`
+in `scripts/test_sync.py` asserts those names do **not** exist on those modules, so a
+per-domain default cannot come back quietly; the reader's own claim is
+`test_the_readers_gateway_is_the_one_this_environment_can_reach` in `test_discovery.py`.
+
+**One consequence for whoever edits the tests**: inside the container
+`in_container()` is `True`, so any assertion naming `http://localhost:8080` from the real
+registry would fail there and pass on the host. Tests that compare a URL therefore pin the
+environment explicitly (`monkeypatch.setattr("sync.in_container", lambda: False)`) rather
+than inheriting it — the assertion then means the same thing in both places.
 
 ## Multimodal (image) detection
 
@@ -841,7 +888,7 @@ uv run python scripts/sync.py --reprobe            # re-sync all providers + byp
 uv run python scripts/sync.py --probe-multimodal   # build multimodal VM from provider metadata
 uv run python scripts/sync.py --probe-multimodal-all  # brute-force probe every model with image
 uv run python scripts/sync.py --probe-images       # ONE real draw per declared generator (costs a picture; needs GOMODEL_MASTER_KEY)
-uv run python scripts/sync.py --image-gateway http://gomodel:8080  # where --probe-images sends the draw (inside compose the gateway is not localhost)
+uv run python scripts/sync.py --image-gateway URL  # where --probe-images sends the draw (default: gateway_root(), which already knows a container reaches the gateway as `gomodel`)
 uv run python scripts/sync.py --start-over         # ignore resume state only
 uv run python scripts/sync.py --ignore-cache       # re-probe cached failures
 uv run python scripts/sync.py --clear-cache        # delete probe_cache.json
@@ -849,7 +896,7 @@ uv run python scripts/sync.py --cross-only         # rebuild cross-provider VMs 
 uv run python scripts/sync.py --benchmarks         # benchmark sync only (no probing)
 uv run python scripts/sync.py --agents             # agent config sync only (no probing)
 uv run python scripts/sync.py --list-providers     # show configured providers
-uv run python scripts/sync.py --list-typesafe        # which TypeSafe models this key serves
+uv run python scripts/sync.py --list-typesafe        # per Jev route: key, names, and what answers
 uv run python scripts/sync.py --no-benchmarks      # skip benchmark sync
 uv run python scripts/sync.py --no-agents          # skip agent config sync
 uv run python scripts/sync.py --discover           # opt in to the AI discovery pass
@@ -884,10 +931,11 @@ uv run llmfisher image --reference https://example.com/ref.png "..."   # a URL o
 uv run llmfisher image --direct --target gmi-image "..."   # skip the gateway (media only)
 ```
 
-Needs `GOMODEL_MASTER_KEY`; the gateway base URL comes from `$GOMODEL_BASE_URL`,
-defaulting to `http://localhost:8080` — so **inside `docker compose run` pass
-`--gateway http://gomodel:8080`** (the variable is deliberately unset there, see
-"Image-generation models"). `--direct` is refused for a caught model: only the
+Needs `GOMODEL_MASTER_KEY`; the gateway base URL comes from `sync.gateway_root()` —
+`$GOMODEL_BASE_URL` if set, else `http://localhost:8080` on the host and
+`http://gomodel:8080` inside `docker compose run` (so no `--gateway` to type there any
+more; see "The gateway root is one resolver, not four"). `--direct` is refused for a
+caught model: only the
 gateway knows a builtin provider's URL. `--target` accepts a pool, a provider
 (→ its `-image` pool), a `provider/model`, or a media provider; an unknown name is
 printed back with every name that does exist. A `--reference` that is a local path
@@ -910,7 +958,7 @@ Fishes for **free providers beyond the user's `PROVIDERS` registry**, and for on
 Division of labour (TypeSafe's documented pattern — code locates, Jev only judges):
 
 - **Code (deterministic)**: fetch each seed page (static GET first; headless-Chromium render when the page is a JS shell), split it into provider blocks (markdown headings *and* table rows, with the rows of several tables merged per provider name so a base-URL row carries the free-tier facts from the directory row), regex out candidate base URLs, drop hosts the user already configured, then apply the thresholds.
-- **Jev (raw `POST {base_url}/v1/systemone`; deliberately no SDK dependency)**: narrow typed judgments per block — `free_chat_now`, `openai_compatible`, `needs_payment` (Noul), `endpoint` (Choice, restricted to the URLs code found plus `"none"`), `durability` (Score), `same_vendor` (Noul against the user's configured providers, which is how "another host for a vendor you already have" is caught when no string match can see it). All questions for a batch share one state and go out in ONE request (`TYPESAFE["batch_size"]`, default 8) — the documented fan-out win.
+- **Jev (raw `POST {route base_url}/v1/systemone`, every route in `TYPESAFE["routes"]` tried in order until one answers; deliberately no SDK dependency)**: narrow typed judgments per block — `free_chat_now`, `openai_compatible`, `needs_payment` (Noul), `endpoint` (Choice, restricted to the URLs code found plus `"none"`), `durability` (Score), `same_vendor` (Noul against the user's configured providers, which is how "another host for a vendor you already have" is caught when no string match can see it). All questions for a batch share one state and go out in ONE request (`TYPESAFE["batch_size"]`, default 8) — the documented fan-out win.
 - A find is accepted only when every judgment clears its bar; the prompts, levels and thresholds sit in one reviewable constants block at the top of `discovery.py` (`FREE_TIER_MIN`, `OPENAI_COMPAT_MIN`, `PAYMENT_MAX`, `ENDPOINT_CONF_MIN`, `DURABILITY_MIN`, `SAME_VENDOR_MAX`). Jev can never invent a host: its worst answer is `none`. The bars are checked in one place — `gate_checks()` — which returns `(label, passed)` pairs; `accept()` and the rejection report both read it (see the report bullets below), so nothing can be dropped without saying why.
 - **A dated campaign clears `DURABILITY_MIN` by its date, not by Jev's `durability` score** (`campaign_end()` in `discovery.py`). `DURABILITY_LEVELS[0]` is "expires within days, or a one-off signup credit", so a strict `>= 1.0` bar threw away exactly the time-limited offers the feature is for — and the registry *already* self-removes an entry once its `expires` day passes (`resolve_all_providers()`), so a one-week offer costs nothing after the week. Rules, all deterministic and all read off the page's own words:
   - the date must sit next to a deadline word (`until|through|expires|ends|valid until|…`) — otherwise `14.4k requests/day` and a model id like `gpt-4o-2026-10-05` both parse as deadlines and every provider named after one would be filed away expiring. Measured on the two live seed pages: 41 blocks, **zero** dates read; on GMI's real campaign page, `Free for 7 days` → `2026-10-05`.
@@ -963,10 +1011,12 @@ Outputs (all reviewable, none required):
 
 `--discover-verify` (implied by `--discover-apply`) does one deterministic `GET {base_url}/models` per find — reachable and serving models is what separates a real endpoint from a plausible-looking one, and no key is needed for many providers.
 
-Keys: the AI layer needs the key named by `TYPESAFE["api_key_env"]` — today
-`TYPESAFE_API_KEY`, TypeSafe's own key, because the request goes straight to
-`api.typesafe.ai` (it was `GOMODEL_MASTER_KEY` while the route was the gateway). Without it
-the phase prints one skip line and the sync continues unchanged. Each find is written up as
+Keys: the AI layer needs **the key of at least one route** — each entry in
+`TYPESAFE["routes"]` names its own `api_key_env` (`GOMODEL_MASTER_KEY` for the gateway,
+`TYPESAFE_API_KEY` for the direct hop, `OPENROUTER_API_KEY` for the billed one), and a
+route whose variable is unset is skipped rather than tried. With no key on any route the
+phase prints one skip line naming every variable it asked for, and the sync continues
+unchanged. Each find is written up as
 `{PROVIDER_UPPER}_API_KEY`, which the user supplies once — from then on it is an ordinary
 provider entry that the normal pipeline probes.
 
@@ -984,57 +1034,100 @@ the secret.
 
 ### TypeSafe models (`sync_config.py` → `TYPESAFE`)
 
-Which model does the judging is registry data, not code. `TYPESAFE = {base_url,
-api_key_env, model, batch_size, timeout, retries, models}`; `discovery.py` keeps the
-same values as `DEFAULT_TYPESAFE` and merges the registry over them **at call time**
-(`typesafe_config()`), so a partial block — or none at all, as in an older
-`sync_config.py` — still works, and a test can point the layer at a fake host.
-Precedence for the model name: `TYPESAFE_MODEL` env > `TYPESAFE["model"]` > `jev-latest`.
-The env override exists so a candidate pin can be tried for one run without an edit.
+Which model does the judging, and on whose host, is registry data, not code.
+`TYPESAFE = {base_url, api_key_env, model, batch_size, timeout, retries, models,
+routes}`; `discovery.py` keeps the same values as `DEFAULT_TYPESAFE` and merges the
+registry over them **at call time** (`typesafe_config()`), so a partial block — or
+none at all, as in an older `sync_config.py` — still works, and a test can point the
+layer at a fake host. `"routes"` is the ordered fallback list (next section); when it
+is absent the block's own triple is the only route, which is what an older registry
+still gets. Precedence for the model name: `TYPESAFE_MODEL` env > the route's `model`
+> `jev-latest`. The env override applies to **every** route, so it is a one-host knob
+used across all of them — a name shaped for one host 400s at the next, which is why
+the registry, not the env, normally carries the shape.
 
 **Jev is a decision model, not a chat one** — no `/v1/chat/completions`, just `state` in and
 probabilities out. `TYPESAFE` beside `DISCOVERY` tells `discovery.py` where to send the
 judgment requests; the next section covers which host answers and what a name means there.
 
-### Which host answers Jev, and what a model name means there
+### Which hosts answer Jev, in what order, and what a model name means there
 
-Three hosts can carry the one decision API. **Configured today: the second** — the
-gateway's native `/v1/systemone`, live since 2026-10-18 (GoModel v0.1.99, the `jev`
-provider block written by the sync, `JEV_API_KEY` injected into the gateway container).
-The direct route (first row) still works and is the documented fallback; switching back
-means switching host, key env and model name together.
+Three hosts serve the one decision API from this account, and all three are now
+configured — as `TYPESAFE["routes"]`, an **ordered list of triples** tried in turn
+until one answers (`routes()` / `usable_routes()` / `_ask_on_route()` in
+`discovery.py`). A route carries `{label, base_url, api_key_env, model}` and inherits
+anything it does not name from the block itself, so the shared parts (key budget,
+timeout) are written once.
 
-| Host | `TYPESAFE` needs | What a `model` name looks like | Measured here |
-|---|---|---|---|
-| `https://api.typesafe.ai` | `api_key_env: TYPESAFE_API_KEY` | a bare name: `jev-latest`, `jev-preview`, the pinned `jev-1.13.0` | `jev-1.13.0` answered one noul question for 312 input tokens; `GET /v1/models` lists the two aliases |
-| GoModel native `POST {gateway}/v1/systemone` (**configured**) | GoModel **v0.1.98+** and TypeSafe's own key in the *gateway's* environment (`JEV_API_KEY=${TYPESAFE_API_KEY}` in docker-compose.yml) | provider-qualified: `jev/jev-latest`, `jev/jev-1.13.0` — a bare name routes to a `jev` provider only while exactly one is configured | measured 2026-10-18 on v0.1.99: `jev/jev-1.13.0` answered a noul 200 (0.71), `jev/jev-latest` resolved to `jev-1.13.0`; a chat body with the same name refused with GoModel's own 400; the real batched `_judge_request` answered through the gateway (765 input tokens) |
-| GoModel passthrough `POST {gateway}/p/<name>/v1/systemone` | a `jev`- or `openrouter`-typed entry in `PROVIDERS` | whatever that provider serves — OpenRouter's are publisher-scoped: `typesafe/jev-1.13`, `~typesafe/jev-latest` | the route this repo used before; it is where the name shapes below came from |
+Why the unit is a triple and not a host: each of these was put to the live host, and
+each wants a **different credential and a different name shape**. A fallback hop that
+re-paired the failed route's name with the next host's key would be a guess about
+something this file has already measured — so `_ask_on_route()` sends the route's own
+key with the route's own name, and nothing else carries over.
+
+| Order | Route (`label`) | Host | Key env | Name shape | Measured here |
+|---|---|---|---|---|---|
+| 1 | `gateway` | GoModel native `POST {gateway}/v1/systemone` | `GOMODEL_MASTER_KEY` | provider-qualified: `jev/jev-1.13.0`, `jev/jev-latest` | measured 2026-10-18 on v0.1.99: `jev/jev-1.13.0` answered a noul 200 (0.71), `jev/jev-latest` resolved to `jev-1.13.0`; a chat body with the same name refused with GoModel's own 400; the real batched `_judge_request` answered through the gateway (765 input tokens) |
+| 2 | `typesafe` | `https://api.typesafe.ai` (raw `POST {base}/v1/systemone`, deliberately no SDK) | `TYPESAFE_API_KEY` | a bare name: `jev-latest`, `jev-preview`, the pinned `jev-1.13.0` | `jev-1.13.0` answered one noul question for 312 input tokens; `GET /v1/models` lists only the aliases |
+| 3 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | publisher-scoped: `typesafe/jev-1.13`, `~typesafe/jev-latest` | answered 2026-10-18 as `typesafe/jev-1.13-20260917` for 312 input tokens — the third route works, it is just billed |
+
+GoModel needs **v0.1.98+** for its native `/v1/systemone`, and TypeSafe's own key in
+the *gateway's* environment (`JEV_API_KEY=${TYPESAFE_API_KEY}` in docker-compose.yml).
+The gateway is first because it is the only route that keeps the audit trail: every
+judgment lands in the gateway's usage records and its cost resolves against the
+`metadata.pricing` block on the `jev` provider's ids. The direct hops are the
+fallback, so they must not be the default. A route whose key env is unset is
+**skipped, never POSTed to** — an unauthenticated request would spend a round trip and
+print a 401 that reads like a bad key rather than an absent one. When no route has a
+key, one line names every env var the pass asked for.
+
+**A fourth shape exists and is not a route**: the passthrough
+`POST {gateway}/p/<name>/v1/systemone`, which this repo used before the native route
+existed. It is where the publisher-scoped names above were learned; it forwards exactly
+as sent, so it gets no virtual models, guardrails or caching.
 
 **The three name shapes are not interchangeable and mixing them fails loudly**: on
 `api.typesafe.ai` both `jev-1.13` and `typesafe/jev-1.13` answer `400 Unknown model`
 (measured), while through a gateway a name must also be one the gateway has been told about,
 because allowlist mode checks the `model` field of every System One body.
-`test_the_key_and_the_model_name_match_the_host_they_are_sent_to` asserts the host, the key
-env and the name shape go together, so a half-edited registry cannot be committed quietly.
+`test_the_key_and_the_model_name_match_the_host_they_are_sent_to` asserts the block's own
+triple, `test_every_route_carries_the_name_shape_its_own_host_answers_to` asserts it per
+route, so a half-edited registry cannot be committed quietly.
+
+A base_url may be written with or without its version root: `https://openrouter.ai/api/v1`
+is how OpenRouter documents itself and how every `PROVIDERS` entry here is written, and
+`_route_url()` strips a trailing `/v1` before appending the endpoint, because
+`/api/v1/v1/systemone` is a 404 that reads like a dead host. `test_a_base_url_that_names_the_version_root_is_not_doubled`
+pins it. A `$VAR`/`${VAR}` in a base_url is expanded at call time, and a loopback gateway
+is rewritten to the compose service name inside a container (see "The gateway root is one
+resolver, not four").
 
 **Why the build is pinned rather than the alias**: `jev-latest` and `jev-preview` resolve to
 `jev-1.13.0` today, and an alias moves when TypeSafe ships — a moved alias can drop a 0.61
 probability under `FREE_TIER_MIN` with no change on our side. The accept bars were tuned
-against real passes on this build, so `TYPESAFE["model"]` names the build. One run can
+against real passes on this build, so the route's `model` names the build. One run can
 disagree with no edit at all: `TYPESAFE_MODEL=jev-preview`.
 
-`--list-typesafe` answers three *different* questions — what the registry asks for, what the
-account lists, and what actually replied — and listing is the weak proof: TypeSafe's own
-`/v1/models` shows **only the aliases**, so a pinned build is never in it and `check_model()`
-is the proof that counts (one tiny question, and the build id from the response's `model`
-field). `list_models()` normalises the upstream (`{"models": …}`) and gateway/OpenAI
-(`{"data": […]}`) shapes to a `name`, so one caller works against either host.
+`--list-typesafe` answers three *different* questions per route — what the registry asks
+for, what that host lists, and what actually replied — and listing is the weak proof:
+TypeSafe's own `/v1/models` shows **only the aliases**, so a pinned build is never in it
+and `check_model()` is the proof that counts (one tiny question, and the build id from the
+response's `model` field). It walks **every** route rather than only the first, because a
+single answer cannot show a dead route and a dead first route is exactly what the fallback
+would hide; a row whose key is missing prints `off: <ENV> is not set`. Measured live inside
+`docker compose run` on 2026-10-18: all three rows answered, each for 312 input tokens, and
+the gateway row was the one named as `judging:`. `list_models(route)` normalises the
+upstream (`{"models": …}`) and gateway/OpenRouter (`{"data": […]}`) shapes to a `name`, so
+one caller works against any of the three hosts.
 
-- **OpenRouter still serves the same System One API** (`typesafe/jev-1.13`,
+- **OpenRouter serves the same System One API** (`typesafe/jev-1.13`,
   `~typesafe/jev-latest`, and even `jaredpalmer/kev-4b`) at the same $0.042/Mtok, and a
   `typesafe/jev-router` entry is listed there but **refused** by `/v1/systemone` — a router
-  that picks a model is a chat idea, and System One wants a build. Unusable on this account,
-  which has no OpenRouter subscription: no key to bill, so no gateway route either.
+  that picks a model is a chat idea, and System One wants a build. It is route 3 for that
+  reason and not because it is dead: `typesafe/jev-1.13` answered 200 on 2026-10-18 as
+  `typesafe/jev-1.13-20260917` (312 input tokens). So it *works* and is billed — an account
+  with no OpenRouter subscription should keep it last, and delete it if the key goes away,
+  because a fallback that succeeds quietly moves the cost off the gateway's records.
 - **A `jev` entry with no `base_url` defaults to `https://api.typesafe.ai`** in GoModel, and
   `"media": True` is still the non-chat gate for one: declared in config.yaml (allowlist mode
   needs the model), never probed, never folded into a chat VM, never offered to Goose/OpenCode.
@@ -1172,7 +1265,7 @@ It is **one hop, evidence only** — the strictest boundary in this file:
 | Thing | Rule |
 |---|---|
 | Opt-in | `--discover-agent` *and* `--discover`; without `--discover` nothing in `discovery.py` loads at all. `agent_enabled()` tests `is True`, so a truthy string or a MagicMock cannot open the tier |
-| Route | `POST {GOMODEL_BASE_URL or localhost:8080}/v1/chat/completions` with `GOMODEL_MASTER_KEY` — the same gateway, the same key, the default `free` VM. Deliberately *not* `api_root()`, which follows `TYPESAFE["base_url"]` and may point at api.typesafe.ai, where there is no chat route |
+| Route | `POST {gateway_root()}/v1/chat/completions` with `GOMODEL_MASTER_KEY` — the same gateway, the same key, the default `free` VM. `gateway_root()` is what makes a container-run pass reach the gateway at all (`gomodel`, not `localhost`). Deliberately *not* `api_root()`, which follows the Jev routes: one of those is api.typesafe.ai, where there is no chat route |
 | What it may add | one labelled line of **quoted page wording** into the block's `text` (the evidence Jev reads), and `agent` provenance for the report |
 | What it may not add | a host. `urls` grows only via `extract_api_urls()` on markup **code** fetched, so a confident sentence can never put a new endpoint into the Choice Jev is offered — the same rule that keeps Jev from inventing a host |
 | Which links | `agent_links()`: only URLs already inside the block (markdown anchors, then bare URLs), only those matching `_AGENT_LINK_HINT` (docs/api/signup/pricing/console/free/promo/…), never the endpoint under judgment (its root answers JSON, it does not state terms), capped by `max_hops` |
@@ -1411,8 +1504,9 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - Legacy scripts (`cloudflare_sync.py`, `google_sync.py`, `groq_sync.py`, `zai_sync.py`, `common.py`, `openai_generic_sync.py`, `aa_sync.py`, `opencode_sync.py`) are superseded and should be deleted/ignored.
 - `--probe-multimodal` and `--probe-multimodal-all` flags control multimodal VM construction (see "Multimodal detection" section above).
 - **Client model names**: `collect_model_ids` builds `<provider>/<id>` but does NOT double-prefix an id that already starts with its provider (`openrouter/free` stays `openrouter/free`). Measured against the live gateway: it answers both `openrouter/free` and `openrouter/openrouter/free` (a built-in router alias plus the plain join), so the dedupe is what keeps that name valid. Two entries in the current list are dead for a different reason — `groq/compound`, `groq/compound-mini` come from Groq's own listing and 404 upstream in **both** spellings, so they are stale provider data, not a naming bug. Re-syncing `groq` is the fix.
-- The AI layer is never implicit: nothing outside `--discover` calls Jev or a browser, and a missing key (`TYPESAFE["api_key_env"]`, so `TYPESAFE_API_KEY` today — TypeSafe's own, since the judgment goes straight to `api.typesafe.ai`) degrades to a skip line rather than an error. Persisted finds are plain config data precisely so the default path stays deterministic. Note the split: **Jev is direct, the optional chat reader is not** — `--discover-agent` still posts to your gateway with `GOMODEL_MASTER_KEY`, because chat is what the gateway serves.
+- The AI layer is never implicit: nothing outside `--discover` calls Jev or a browser, and a missing key (every route names its own `api_key_env` in `TYPESAFE["routes"]`; a route with no key is skipped, and with no usable route at all the pass prints one line naming them) degrades to a skip line rather than an error. Persisted finds are plain config data precisely so the default path stays deterministic. Note the split: **Jev asks the gateway first and falls back to the vendor hosts, the optional chat reader never leaves the gateway** — `--discover-agent` posts to `gateway_root()/v1/chat/completions` with `GOMODEL_MASTER_KEY`, because chat is what the gateway serves and a Jev route that points at `api.typesafe.ai` has no chat route at all. A fallback that succeeds quietly also moves the cost off the gateway's audit trail, which is why `_report_usage()` prints the answering route's `label` on every request.
 - **GoModel loads `config.yaml` at start and on `gomodel --reload` — and llmfisher now runs that reload for you.** Every write path ends in `reload_after_write()` (see "Gateway auto-reload"), so a sync no longer leaves its own output unread. What still needs a manual `docker restart <gomodel>`: anything a reload does *not* re-read — `PORT`, `PID_FILE`, `GOMODEL_DEMO_MODE`, and environment changes that are not in `.env`. A `400 no provider found for provider type: jev` from the System One passthrough is the classic *stale-config* answer (it named exactly that before the auto-reload existed): ask the gateway to reload before you doubt the key.
+- **The gateway's root is not one string, and no domain may answer it on its own** — `http://localhost:8080` on the host, `http://gomodel:8080` inside `docker compose run`, where localhost is *refused* (measured). `sync.gateway_root()` is the single resolver, applied at every place that **calls** the gateway (image CLI, `--probe-images`, the Jev routes, the `--discover-agent` reader) and never at a place that **writes** a client config (`agents.py`: its `baseUrl` is read on the host, where `gomodel` does not resolve). A per-domain `DEFAULT_*_GATEWAY` constant is the bug that made a container pass fail quietly — `test_the_gateway_root_is_resolved_in_one_place` asserts those names stay gone. See "The gateway root is one resolver, not four".
 - **Media providers need their entry in config.yaml even though nothing chats to them** — allowlist mode (`CONFIGURED_PROVIDER_MODELS_MODE=allowlist`) checks the `model` field of a passthrough body against the caller's allowlist. Declare the model, create no VM.
 - **A client-only provider gets no VM at all** — `"client_only": True` means the `providers.<name>` block is written (allowlist mode needs it) and *nothing else is*: no `<name>` VM, no `<name>-agent` VM, no `free` targets, no goose/qoder model list. `sync_provider` prunes a stale `<name>` VM left by an older run rather than refreshing it, so a `config.yaml` written before the rule heals on the next sync. The models reach the user through that client's own config, written by `agents.py`.
 - **`aggregate_vm_excluded` is the *other* confinement, and the two are not interchangeable** — it keeps the `<name>` VM (round_robin) and writes that VM into every client's model list, while `client_only` kills both. Measured live on Zen, because it matters which one to declare: **6 of its 7 caught `-free` ids answer `403 "OpenCode's free tier can only be used from within OpenCode"` through the gateway**, so for Zen only `client_only` gives a working model list, and `aggregate_vm_excluded` gives a pool that fails 6 calls in 7. Ask the endpoint before choosing; the difference is upstream's, not something a listing can say.

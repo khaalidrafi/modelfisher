@@ -34,7 +34,8 @@ def debug_log(msg: str):
 import requests
 
 from sync_config import PROVIDERS
-from sync import ensure_virtual_models, normalize_model_id, rule, C
+from sync import (ensure_virtual_models, normalize_model_id, rule, C,
+                  gateway_root, container_aware_gateway_url)
 
 
 def ensure_providers(config: dict) -> dict:
@@ -1002,7 +1003,12 @@ IMAGE_PROBE_PROMPT = "a red square"
 # real draw); a shorter budget reports a working model as broken.
 IMAGE_DRAW_TIMEOUT = 120
 GOMODEL_KEY_ENV = "GOMODEL_MASTER_KEY"
-DEFAULT_IMAGE_GATEWAY = "http://localhost:8080"
+# There is no DEFAULT_IMAGE_GATEWAY here any more on purpose: the gateway's root
+# is not one string. `http://localhost:8080` is right on the host and refused
+# inside `docker compose run`, where the same gateway is `http://gomodel:8080`
+# (measured 2026-10-18: localhost -> [Errno 111], gomodel -> 200, /.dockerenv
+# present). sync.py's gateway_root() is the single resolver for that, so a draw
+# and a Jev judgment cannot each invent their own answer.
 
 
 def reply_image_url(reply: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
@@ -1212,7 +1218,10 @@ def verify_image_models(config: dict, cache: dict,
               f"no gateway to draw through. Nothing new is pooled.")
         return 0, 0
 
-    gateway = args.image_gateway or DEFAULT_IMAGE_GATEWAY
+    # Resolved here rather than in argparse, so a hand-typed
+    # `--image-gateway http://localhost:8080` inside a container reaches the
+    # gateway it means instead of refusing the whole probe.
+    gateway = container_aware_gateway_url(args.image_gateway or gateway_root())
     todo = [(n, m) for n, m in candidates
             if getattr(args, "ignore_cache", False) or image_verdict(cache, n, m) is None]
     if not todo:

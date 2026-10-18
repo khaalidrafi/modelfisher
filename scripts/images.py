@@ -61,13 +61,12 @@ from providers import (  # noqa: E402
     resolve_all_providers,
     verdict_message,
 )
-from sync import DEFAULT_CACHE, DEFAULT_CONFIG, load_config  # noqa: E402
+from sync import (DEFAULT_CACHE, DEFAULT_CONFIG, load_config, gateway_root,  # noqa: E402
+                  container_aware_gateway_url)
 
 # GMI's requestqueue reports these; anything else is treated as still running.
 TERMINAL_OK = "success"
 TERMINAL_BAD = {"failed", "cancelled"}
-
-DEFAULT_GATEWAY = os.environ.get("GOMODEL_BASE_URL", "http://localhost:8080")
 
 
 def media_providers() -> Dict[str, Dict[str, Any]]:
@@ -509,14 +508,22 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    help="reference image URL, repeatable; both routes send a URL "
                         "the provider fetches (a local file needs /v1/images/edits)")
     p.add_argument("--out", help="output file (default: <target>-<timestamp>.png)")
-    p.add_argument("--gateway", default=DEFAULT_GATEWAY,
-                   help=f"GoModel base URL (default: $GOMODEL_BASE_URL or {DEFAULT_GATEWAY})")
+    p.add_argument("--gateway", default=None,
+                   help="GoModel base URL. Default: $GOMODEL_BASE_URL, else "
+                        "http://localhost:8080 on the host and http://gomodel:8080 "
+                        "inside `docker compose run`, where localhost is refused")
     p.add_argument("--direct", action="store_true",
                    help="call a media provider straight instead of through the gateway")
     p.add_argument("--timeout", type=int, default=180,
                    help="seconds to wait for the generation (default: 180)")
     p.add_argument("--json", action="store_true", help="print the raw reply too")
     args = p.parse_args(argv)
+    # Resolved at parse time, not at import: which root is reachable depends on
+    # the environment the command runs in, and a hand-typed
+    # `--gateway http://localhost:8080` inside a container means the gateway on
+    # this machine, so it gets the same treatment as the default rather than a
+    # refused connection.
+    args.gateway = container_aware_gateway_url(args.gateway or gateway_root())
     if not args.list and not args.prompt:
         p.error("a prompt is required (or use --list)")
     return args

@@ -688,31 +688,69 @@ TYPESAFE = {
     # every judgment lands in the audit trail and its cost resolves against the
     # metadata.pricing block on the provider's ids ($0.042/Mtok input only).
     #
-    # To go back to the direct hop: base_url "https://api.typesafe.ai",
-    # api_key_env TYPESAFE_API_KEY, model "jev-1.13.0" — the bare name is
-    # api.typesafe.ai's shape; a gateway wants the provider prefix, and mixing
-    # them fails every judgment with a 400 that looks like an auth problem
-    # (test_discovery.py::test_the_key_and_the_model_name_match_the_host_they_are_sent_to
-    # pins the triple). A $VAR or ${VAR} here is expanded from the environment
-    # when the call is made.
+    # A $VAR or ${VAR} in any base_url here is expanded from the environment when
+    # the call is made, and a `localhost` gateway is rewritten to the compose
+    # service name when the sync runs inside the container — both so this block
+    # reads the same on the host and in the container.
+    #
+    # The base_url/api_key_env/model below are BOTH the primary route and the
+    # defaults every route inherits, so a route names only what differs from the
+    # gateway triple. An older/partial block with no "routes" key still works:
+    # discovery.py then treats the block itself as the only route.
     "base_url": "http://localhost:8080",
     "api_key_env": "GOMODEL_MASTER_KEY",
     # Pinned, measured twice: the alias `jev/jev-latest` answers as `jev-1.13.0`,
     # and a pinned build is what keeps the accept thresholds below meaning the
-    # same thing next month. Only the two ids declared on the provider pass the
-    # allowlist — a third build (`jev-preview`) needs declaring there first.
-    # Try another name for one run without an edit: TYPESAFE_MODEL=jev/jev-latest.
+    # same thing next month. Only the ids declared on the `jev` provider above
+    # pass the allowlist — a third build (`jev-preview`) needs declaring there
+    # first. Try another name for one run without an edit:
+    # TYPESAFE_MODEL=jev/jev-latest (it overrides the name on EVERY route, so a
+    # name that fits one host's shape can break the next — one run, one host).
     "model": "jev/jev-1.13.0",
     "batch_size": 8,          # provider blocks judged per request (fan-out)
     "timeout": 60,            # seconds per request
     "retries": 3,             # on 429/529 + transient codes, honouring retry-after
 
-    # What each name in "model" means, for `--list-typesafe` to print. Gateway
-    # shape: the names carry the provider prefix, and /v1/models lists exactly
-    # the declared ids. --list-typesafe still sends one tiny question and
-    # reports the build that actually replied.
+    # Tried in order, until one answers. A route carries host, credential AND
+    # name shape as one unit because the three hosts below each refuse a name
+    # shaped for another: a bare `jev-1.13.0` at the gateway and a prefixed
+    # `jev/…` at api.typesafe.ai both answer 400, and a fallback hop that
+    # re-paired the failed route's name with the next host's key would look like
+    # an auth bug rather than a good route. Reorder this list to prefer a host;
+    # delete a route to stop asking it. A route whose key env is unset is never
+    # POSTed to — it is skipped, not failed.
+    #
+    # `https://openrouter.ai/api/v1` is the account's own API root, which is how
+    # every provider entry here is written; discovery.py strips the trailing
+    # `/v1` before appending its own endpoint path. OpenRouter is LAST on
+    # purpose: those ids are publisher-scoped and billed, and this account has no
+    # OpenRouter subscription, so the route is here as a measured fallback, not a
+    # working default (OPENROUTER_API_KEY unset today → it is simply skipped).
+    "routes": [
+        {"label": "gateway",
+         "base_url": "http://localhost:8080",
+         "api_key_env": "GOMODEL_MASTER_KEY",
+         "model": "jev/jev-1.13.0"},
+        {"label": "typesafe",
+         "base_url": "https://api.typesafe.ai",
+         "api_key_env": "TYPESAFE_API_KEY",
+         "model": "jev-1.13.0"},
+        {"label": "openrouter",
+         "base_url": "https://openrouter.ai/api/v1",
+         "api_key_env": "OPENROUTER_API_KEY",
+         "model": "typesafe/jev-1.13"},
+    ],
+
+    # What each name means, for `--list-typesafe` to print — one entry per name
+    # any route might ask for, in that route's own shape. Gateway shape: the
+    # names carry the provider prefix, and its /v1/models lists exactly the
+    # declared ids. A pinned build is absent from every listing either way, so
+    # --list-typesafe sends one tiny question per route and reports the build
+    # that actually replied.
     "models": {
-        "jev/jev-1.13.0": "pinned: the build measured today (thresholds tuned against it)",
-        "jev/jev-latest": "alias: newest release, answers here as jev-1.13.0 today",
+        "jev/jev-1.13.0": "gateway: pinned build, thresholds tuned against it",
+        "jev/jev-latest": "gateway: alias, answers here as jev-1.13.0 today",
+        "jev-1.13.0": "api.typesafe.ai: the same pinned build, bare name",
+        "typesafe/jev-1.13": "openrouter: publisher-scoped, billed (no subscription)",
     },
 }

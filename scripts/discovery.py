@@ -164,8 +164,6 @@ AGENT_STATE_CHARS = 8000            # page text handed to the reader
 # thinking model spends a lot of that budget before it prints the JSON. Still small
 # enough that a runaway reply cannot dominate the pass.
 AGENT_ANSWER_TOKENS = 1200
-AGENT_BASE_ENV = "GOMODEL_BASE_URL"
-AGENT_BASE_DEFAULT = "http://localhost:8080"   # the port in docker-compose.yml
 AGENT_KEY_ENV = "GOMODEL_MASTER_KEY"
 CHAT_PATH = "/v1/chat/completions"
 AGENT_KEYS = ("free_tier", "requires_payment", "endpoint", "models", "expiry",
@@ -297,32 +295,110 @@ def typesafe_config() -> Dict[str, Any]:
     return {**DEFAULT_TYPESAFE, **configured}
 
 
-def api_root(path: str) -> str:
-    """Absolute URL for an endpoint of the configured System One host.
+# --------------------------------------------------------------------------- #
+# The Jev routes: an ORDERED list of host + key + name triples.
+#
+# Three hosts serve Jev from this account, and each was put to the live host
+# (2026-10-18): GoModel's native /v1/systemone, TypeSafe's own api.typesafe.ai,
+# and OpenRouter's publisher-scoped ids. They are not interchangeable, and the
+# reason a *route* carries all three values rather than a base_url per host:
+#
+#   gateway      GOMODEL_MASTER_KEY   jev/jev-1.13.0   (audit trail + priced)
+#   api.typesafe.ai   TYPESAFE_API_KEY   jev-1.13.0    (bare name only)
+#   openrouter.ai     OPENROUTER_API_KEY typesafe/jev-1.13
+#
+# A bare name at the gateway and a prefixed name at TypeSafe both answer 400, so
+# a fallback hop must move to the next host WITH that host's own key and its own
+# name shape — never re-pair a failed route's name with the next credential.
+# Typesafe's docs put it the same way for the model list: host, key env and name
+# shape move together or the route is dead.
+#
+# Absent "routes", the block's own base_url/api_key_env/model form the only
+# route, so an older sync_config.py behaves exactly as it did before.
+# --------------------------------------------------------------------------- #
 
-    expandvars is what lets sync_config.py carry "$GOMODEL_BASE_URL" instead of a
-    hard-coded host: the same block works against a local gateway, a remote one or
-    TypeSafe's api.typesafe.ai directly.
+ROUTE_KEYS = ("base_url", "api_key_env", "model")
+
+
+def _route_url(base: str) -> str:
+    """A registry base_url turned into a root this environment can actually reach.
+
+    expandvars is what lets the block carry `$GOMODEL_BASE_URL`; the container
+    swap is what lets a `http://localhost:8080` written for the host survive a
+    `docker compose run`, where that same string is refused (measured: Errno 111
+    against localhost, 200 against `gomodel`). Imported lazily so this module's
+    top-level imports stay stdlib + requests, as `typesafe_registry` keeps sync_config.
+
+    A base that already names the version root (`…/api/v1`, the shape every
+    provider entry in sync_config.py is written in) has it stripped: this module
+    appends SYSTEMONE_PATH/MODELS_PATH, and `/v1/v1/systemone` is a 404 that reads
+    like a dead host rather than a doubled path.
     """
-    base = os.path.expandvars(typesafe_config()["base_url"])
-    return base.rstrip("/") + path
+    from sync import container_aware_gateway_url
+    url = container_aware_gateway_url(os.path.expandvars(base).strip()).rstrip("/")
+    return url[:-3] if url.endswith("/v1") else url
+
+
+def _route_label(base: str) -> str:
+    """What to call a route in a print line: its host, minus a scheme and port."""
+    host = base.split("://", 1)[-1].split("/", 1)[0].split(":")[0]
+    return host or base
+
+
+def routes() -> List[Dict[str, Any]]:
+    """Every configured Jev route, in order, with its key read from the env.
+
+    A route inherits anything it does not name from the block itself, so the
+    shared parts (the key env, the pinned name) are written once. `TYPESAFE_MODEL`
+    overrides the name on every route — it is the "try one candidate pin for a
+    run" knob, and the name still has to fit each host's shape.
+    """
+    cfg = typesafe_config()
+    listed = cfg.get("routes")
+    entries = list(listed) if isinstance(listed, list) and listed else [cfg]
+    out: List[Dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        merged = {k: (entry.get(k) or cfg.get(k)) for k in ROUTE_KEYS}
+        if not merged["base_url"]:
+            continue
+        override = os.environ.get("TYPESAFE_MODEL", "").strip()
+        out.append({
+            "label": entry.get("label") or _route_label(merged["base_url"]),
+            "url": _route_url(merged["base_url"]),
+            "api_key_env": merged["api_key_env"],
+            "model": override or merged["model"],
+            "key": os.environ.get(merged["api_key_env"], "").strip(),
+        })
+    return out
+
+
+def usable_routes() -> List[Dict[str, Any]]:
+    """The routes this environment can actually authenticate to, in order."""
+    return [r for r in routes() if r["key"]]
+
+
+def api_root(path: str) -> str:
+    """Absolute URL for an endpoint of the FIRST configured System One host.
+
+    Kept because reports and the model list name one host: the primary route.
+    A call that must survive a dead route loops over routes() itself.
+    """
+    listed = routes()
+    return (listed[0]["url"] if listed else "") + path
 
 
 def api_key() -> str:
-    """The key for whichever env var the registry names. Empty means no AI layer.
-
-    Which var that is follows the host: the gateway's own master key when
-    sync_config.py points at GoModel (the caller authenticates to the gateway,
-    and the gateway holds TypeSafe's key), or TypeSafe's key when it points
-    straight at api.typesafe.ai.
-    """
-    return os.environ.get(typesafe_config()["api_key_env"], "").strip()
+    """The key for the primary route's env var. Empty means no AI layer."""
+    listed = routes()
+    return listed[0]["key"] if listed else ""
 
 
 def resolve_model() -> str:
     """Which TypeSafe model asks the questions: env beats sync_config.py beats default."""
-    return (os.environ.get("TYPESAFE_MODEL", "").strip()
-            or typesafe_config()["model"])
+    listed = routes()
+    return listed[0]["model"] if listed else typesafe_config()["model"]
 
 
 def build_questions(cands: List[Dict[str, Any]],
@@ -371,45 +447,67 @@ def build_questions(cands: List[Dict[str, Any]],
 
 
 def system_one(state: Any, questions: Dict[str, Any]) -> Optional[dict]:
-    """Ask the configured TypeSafe model, or return None when it is unavailable.
+    """Ask Jev, trying every configured route in order until one answers.
 
     Every failure mode (no key, network, rate limit, bad payload) degrades to
     None: discovery is a bonus, never a dependency of the fishing pipeline.
+    The fallback is the point of the route list — a gateway that is down, or a
+    pre-v0.1.98 gateway with no /v1/systemone at all, should cost a judgment, not
+    a whole pass.
     """
-    key = api_key()
-    if not key:
-        env = typesafe_config()["api_key_env"]
-        print(f"    {C_DIM}AI discovery skipped: {env} not set (export it to enable Jev){C_RESET}")
+    available = usable_routes()
+    if not available:
+        envs = ", ".join(r["api_key_env"] for r in routes())
+        print(f"    {C_DIM}AI discovery skipped: no key set for "
+              f"{envs or DEFAULT_TYPESAFE['api_key_env']} "
+              f"(export one to enable Jev){C_RESET}")
         return None
 
+    asked = {qid: q.to_dict() for qid, q in questions.items()}
+    for route in available:
+        answers = _ask_on_route(route, state, asked)
+        if answers is not None:
+            return answers
+    print(f"    {C_DIM}no Jev route answered; skipping this site's candidates{C_RESET}")
+    return None
+
+
+def _ask_on_route(route: Dict[str, Any], state: Any,
+                  questions: Dict[str, Any]) -> Optional[dict]:
+    """One route, with its own key and its own model name. None means try the next.
+
+    Nothing here is shared between routes: a 400 from a host that does not know
+    the name it was sent says nothing about the next host, and reusing the failed
+    route's key or name would be a guess about a triple this file has already
+    measured.
+    """
     cfg = typesafe_config()
-    body = {"state": state, "model": resolve_model(),
-            "questions": {qid: q.to_dict() for qid, q in questions.items()}}
+    body = {"state": state, "model": route["model"], "questions": questions}
+    resp = None
     try:
         for attempt in range(max(1, int(cfg["retries"]))):
-            resp = requests.post(api_root(SYSTEMONE_PATH),
-                                 headers={"Authorization": f"Bearer {key}",
+            resp = requests.post(route["url"] + SYSTEMONE_PATH,
+                                 headers={"Authorization": f"Bearer {route['key']}",
                                           "Content-Type": "application/json"},
                                  json=body, timeout=int(cfg["timeout"]))
             if resp.status_code == 200:
                 payload = resp.json()
-                _report_usage(payload)
+                _report_usage(payload, route)
                 return _answers(payload)
             if resp.status_code not in JEV_RETRY:
                 break
             # 429/529 say how long to wait when they can; that beats a guess.
             time.sleep(_backoff(resp, attempt))
-        print(f"    {C_DIM}AI judgment unavailable (HTTP {resp.status_code}); "
-              f"skipping this site's candidates{C_RESET}")
-        hint = _failure_hint(resp)
-        if hint:
-            print(f"    {C_DIM}→ {hint}{C_RESET}")
     except Exception as exc:                          # noqa: BLE001 - never crash the sync
-        print(f"    {C_DIM}AI judgment failed ({exc.__class__.__name__}); skipping{C_RESET}")
+        print(f"    {C_DIM}{route['label']} failed ({exc.__class__.__name__}); "
+              f"trying the next route{C_RESET}")
+        return None
+    print(f"    {C_DIM}{route['label']} -> HTTP {resp.status_code}: "
+          f"{_failure_hint(resp, route) or 'no judgment from this host'}{C_RESET}")
     return None
 
 
-def _failure_hint(resp: Any) -> str:
+def _failure_hint(resp: Any, route: Optional[Dict[str, Any]] = None) -> str:
     """Name the fix when the reply already says what is wrong.
 
     The registry may point at a gateway rather than TypeSafe, and a gateway older
@@ -419,6 +517,7 @@ def _failure_hint(resp: Any) -> str:
     """
     status = getattr(resp, "status_code", 0)
     text = (getattr(resp, "text", "") or "").lower()
+    key_env = (route or {}).get("api_key_env") or typesafe_config()["api_key_env"]
     if "no provider found" in text:
         # GoModel reads config.yaml once, at boot. A provider that the sync just
         # wrote is invisible until the container restarts, and the reply says
@@ -427,13 +526,13 @@ def _failure_hint(resp: Any) -> str:
                 "restart it (docker restart <gomodel>) after a sync that added one")
     if status == 404 and "unknown api endpoint" in text:
         return ("the gateway has no /v1/systemone — it predates GoModel v0.1.98. "
-                "Upgrade it, or point TYPESAFE['base_url'] at https://api.typesafe.ai "
-                "with a real TYPESAFE_API_KEY")
+                "Upgrade it, or add a route to TYPESAFE['routes'] pointing at "
+                "https://api.typesafe.ai")
     if status == 404:
         return ("nothing serves this route/model — the name must belong to a System One "
                 "provider (type: jev, or openrouter)")
     if status in (401, 403):
-        return f"{typesafe_config()['api_key_env']} was refused"
+        return f"{key_env} was refused"
     if status in (400, 422):
         # Both mean "your request is wrong", and both were read verbatim off the
         # API. Telling them apart is the difference between editing a model name
@@ -459,16 +558,22 @@ def _backoff(resp: Any, attempt: int) -> float:
         return float(2 ** attempt)
 
 
-def _report_usage(payload: dict) -> None:
-    """One line per request: the version that answered, and what it cost.
+def _report_usage(payload: dict, route: Optional[Dict[str, Any]] = None) -> None:
+    """One line per request: which host answered, the version, and what it cost.
 
     The version matters because an alias moves under you — `jev-latest` is
     `jev-1.13.0` today — and the accept thresholds below were tuned against
-    whatever answered then. Output tokens are free; only input is billed.
+    whatever answered then. Naming the route belongs in the same line: a pass that
+    silently fell back from the gateway to a direct hop also silently left the
+    gateway's audit trail, and the cost landed on a different account.
+    Output tokens are free; only input is billed.
     """
     usage = payload.get("usage") or {}
     tokens = usage.get("input_tokens")
-    print(f"    {C_DIM}Jev {payload.get('model') or resolve_model()} answered"
+    asked = (route or {}).get("model") or resolve_model()
+    label = (route or {}).get("label")
+    print(f"    {C_DIM}Jev {payload.get('model') or asked} answered"
+          + (f" via {label}" if label else "")
           + (f" ({tokens} input tokens)" if tokens else "") + f"{C_RESET}")
 
 
@@ -492,50 +597,54 @@ def _answers(payload: dict) -> Dict[str, Any]:
 # ask the account, do not guess. `llmfisher sync --list-typesafe` calls these.
 # --------------------------------------------------------------------------- #
 
-def list_models() -> List[Dict[str, Any]]:
-    """GET /v1/models: the names this key may send, with release date + description.
+def list_models(route: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """GET /v1/models on one route: the names THAT host's key may send.
 
     Empty when there is no key or the call failed — the AI layer never breaks a
     sync. Note that the endpoint lists the ALIASES; a pinned version id such as
     `jev-1.13.0` is accepted whether or not it appears here, so an absent name
     in the list is not evidence that a pin is broken. Use check_model() for that.
 
-    Two reply shapes are expected, because the same route answers from two
-    different hosts: TypeSafe's own `{"models": [{"name": ...}]}` and GoModel's
-    OpenAI-shaped `{"data": [{"id": "jev/jev-latest", ...}]}` — via the gateway
-    every name carries its provider prefix. Both reduce to a `name`.
+    Three reply shapes are expected, because the same route answers from three
+    different hosts: TypeSafe's own `{"models": [{"name": ...}]}`, GoModel's and
+    OpenRouter's OpenAI-shaped `{"data": [{"id": ...}]}` — via the gateway every
+    name carries `jev/`, via OpenRouter `typesafe/`. Both reduce to a `name`.
     """
-    key = api_key()
+    route = route or (routes() or [None])[0]
+    if not route:
+        return []
+    key = route["key"]
     if not key:
-        env = typesafe_config()["api_key_env"]
-        print(f"  {C_DIM}{env} not set, so the account's model list cannot be read{C_RESET}")
+        print(f"  {C_DIM}{route['api_key_env']} not set, so {route['label']} cannot "
+              f"list its models{C_RESET}")
         return []
     try:
-        resp = requests.get(api_root(MODELS_PATH),
+        resp = requests.get(route["url"] + MODELS_PATH,
                             headers={"Authorization": f"Bearer {key}"},
                             timeout=int(typesafe_config()["timeout"]))
         if resp.status_code != 200:
-            print(f"  {C_DIM}/v1/models -> HTTP {resp.status_code}{C_RESET}")
+            print(f"  {C_DIM}{route['label']} /v1/models -> HTTP {resp.status_code}{C_RESET}")
             return []
         payload = resp.json()
         entries = payload.get("models") or payload.get("data") or []
         return [dict(e, name=e.get("name") or e.get("id"))
                 for e in entries if isinstance(e, dict)]
     except Exception as exc:                            # noqa: BLE001
-        print(f"  {C_DIM}/v1/models failed ({exc.__class__.__name__}){C_RESET}")
+        print(f"  {C_DIM}{route['label']} /v1/models failed ({exc.__class__.__name__}){C_RESET}")
         return []
 
 
-def check_model(model: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """One tiny question: the cheapest proof that this key and this model answer.
+def check_model(model: Optional[str] = None,
+                route: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """One tiny question: the cheapest proof that this host, key and name answer.
 
     Reports the version that REPLIED, because that is the one whose behaviour
     the accept thresholds were tuned against; `requested` names the alias.
     """
-    key = api_key()
-    if not key:
+    route = route or (routes() or [None])[0]
+    if not route or not route["key"]:
         return None
-    asked = model or resolve_model()
+    asked = model or route["model"]
     body = {"state": "LLMFisher checks that a model answers before relying on it.",
             "model": asked,
             "questions": {"probe": Noul("Is this sentence about software?",
@@ -543,16 +652,16 @@ def check_model(model: Optional[str] = None) -> Optional[Dict[str, Any]]:
                                           "false": "It does not"}).to_dict()}}
     cfg = typesafe_config()
     try:
-        resp = requests.post(api_root(SYSTEMONE_PATH),
-                             headers={"Authorization": f"Bearer {key}",
+        resp = requests.post(route["url"] + SYSTEMONE_PATH,
+                             headers={"Authorization": f"Bearer {route['key']}",
                                       "Content-Type": "application/json"},
                              json=body, timeout=int(cfg["timeout"]))
         if resp.status_code != 200:
-            print(f"  {C_DIM}{asked} -> HTTP {resp.status_code}{C_RESET}")
+            print(f"  {C_DIM}{route['label']} {asked} -> HTTP {resp.status_code}{C_RESET}")
             # One advice line, whichever kind of failure this was. Printing a
             # generic "check the key" under a specific hint teaches the reader to
             # distrust both.
-            print(f"  {C_DIM}→ {_failure_hint(resp) or (
+            print(f"  {C_DIM}→ {_failure_hint(resp, route) or (
                 f'{asked} did not answer — check the key, or pick another name')}"
                 f"{C_RESET}")
             return None
@@ -560,6 +669,7 @@ def check_model(model: Optional[str] = None) -> Optional[Dict[str, Any]]:
         usage = payload.get("usage") or {}
         return {"requested": asked,
                 "answered_with": payload.get("model") or asked,
+                "route": route["label"],
                 "probability": (payload.get("answers") or {}).get("probe", {}).get("noul"),
                 "input_tokens": usage.get("input_tokens")}
     except Exception as exc:                            # noqa: BLE001
@@ -568,36 +678,63 @@ def check_model(model: Optional[str] = None) -> Optional[Dict[str, Any]]:
 
 
 def print_typesafe_models() -> None:
-    """What `--list-typesafe` shows: the registry, what the key serves, what answers.
+    """What `--list-typesafe` shows: one row per configured Jev route.
 
-    Three different questions, because the model names come from three places
+    Three different questions per route, because the names come from three places
     and only the last one is proof: what did sync_config.py ask for, what does
-    the account list, and does the chosen name actually reply. Listing is cheap;
-    the check costs a few dozen input tokens.
+    that host's key list, and does the chosen name actually reply there. Listing
+    is cheap; the check costs a few dozen input tokens.
+
+    It walks EVERY route rather than only the primary one because the question
+    this command exists to answer is "which of my providers serve Jev right now,
+    and with which credential". A single answer cannot show a dead route, and a
+    dead first route is exactly what system_one()'s fallback would hide.
     """
     cfg = typesafe_config()
-    key = api_key()
-    root = os.path.expandvars(cfg["base_url"]).rstrip("/")
-    print(f"{'Name':<22} {'Means':<52} Configured")
-    print(f"{'-'*22} {'-'*52} {'-'*10}")
     chosen = resolve_model()
-    served = {m.get("name") for m in list_models()} if key else set()
-    # Through the gateway, /v1/models is the whole account: every chat model it
-    # serves, plus the virtual models. Only the System One names are relevant
-    # here, so the rest is filtered out rather than dumped as "also serves".
-    system_one = {n for n in served if n and "jev" in n.lower()}
+    print(f"{'Route':<14} {'Key env':<20} {'Model':<20} Endpoint")
+    print(f"{'-'*14} {'-'*20} {'-'*20} {'-'*30}")
+    for route in routes():
+        print(f"{route['label']:<14} {route['api_key_env']:<20} "
+              f"{route['model']:<20} {route['url'] + SYSTEMONE_PATH}")
+        if not route["key"]:
+            print(f"  {C_DIM}off: {route['api_key_env']} is not set, so nothing is "
+                  f"asked of this host{C_RESET}")
+            continue
+        served = {m.get("name") for m in list_models(route)}
+        # Through a gateway, /v1/models is the whole account: every chat model it
+        # serves, plus the virtual models. Only the System One names are relevant
+        # here, so the rest is filtered out rather than dumped as "also serves".
+        system_one = {n for n in served if n and "jev" in n.lower()}
+        extra = sorted(n for n in system_one if n not in (cfg.get("models") or {}))
+        if extra:
+            # A caveat rather than a filter, because the listing is the vendor's
+            # own answer and hiding it would be worse advice: OpenRouter prints
+            # `TypeSafe: Jev Router` there, and /v1/systemone refuses a router
+            # (measured) — System One wants a build, not a picker.
+            print(f"  {C_DIM}this host also serves: {', '.join(extra)} "
+                  f"(add one to TYPESAFE['models'] to ask for it by name — a router "
+                  f"is listed but System One refuses it){C_RESET}")
+        elif not system_one:
+            print(f"  {C_DIM}the listing shows no System One name — a pinned id is absent "
+                  f"from any /v1/models anyway, so only the check below proves a name{C_RESET}")
+        result = check_model(route=route)
+        print("  answer:   " + (
+            f"{result['answered_with']} replied to one question "
+            f"({result['input_tokens']} input tokens)" if result
+            else "nothing — the line above says why"))
+
+    print(f"\n{'Name':<22} {'Means':<52} Configured")
+    print(f"{'-'*22} {'-'*52} {'-'*10}")
     for name, meaning in (cfg.get("models") or {}).items():
         print(f"{name:<22} {str(meaning)[:52]:<52} {'yes' if name == chosen else 'no'}")
-    extra = sorted(n for n in system_one if n not in (cfg.get("models") or {}))
-    if extra:
-        print(f"  {C_DIM}this key also serves: {', '.join(extra)} "
-              f"(add them to TYPESAFE['models'] to use one){C_RESET}")
-    elif not system_one:
-        print(f"  {C_DIM}the listing shows no System One name — a pinned id is absent "
-              f"from any /v1/models anyway, so only the check below proves a name{C_RESET}")
 
-    print(f"\n  endpoint: {root}{SYSTEMONE_PATH}")
-    if "api.typesafe.ai" not in root and "/p/" not in root:
+    first = (routes() or [{}])[0]
+    root = first.get("url", "")
+    print(f"\n  judging:  {chosen} on {root}{SYSTEMONE_PATH} "
+          f"({cfg['batch_size']} candidates/request, {cfg['timeout']}s timeout, "
+          f"{cfg['retries']} retries)")
+    if root and "api.typesafe.ai" not in root and "/p/" not in root:
         # A gateway root, so the name above is resolved by GoModel and its
         # /v1/models is the whole account, OpenAI-shaped. The upstream's own
         # listing — the ids it accepts verbatim — sits behind the passthrough.
@@ -607,16 +744,6 @@ def print_typesafe_models() -> None:
     elif "/p/" in root:
         print(f"  {C_DIM}(passthrough route: forwarded exactly as sent, so `model` must be "
               f"the upstream's own id — no virtual models, guardrails or caching here){C_RESET}")
-    print(f"  key:      {cfg['api_key_env']} "
-          f"{'set' if key else C_DIM + '(not set — the AI layer is off)' + C_RESET}")
-    print(f"  judging:  {chosen}  ({cfg['batch_size']} candidates/request, "
-          f"{cfg['timeout']}s timeout, {cfg['retries']} retries)")
-    if not key:
-        return
-    result = check_model()
-    if result:
-        print(f"  answer:   {result['answered_with']} replied to one question "
-              f"({result['input_tokens']} input tokens)")
 
 
 # --------------------------------------------------------------------------- #
@@ -1498,11 +1625,17 @@ def agent_enabled(args: Any) -> bool:
 def gateway_chat_url() -> str:
     """Where the reader model is asked: the user's own gateway, like every other model.
 
-    Deliberately NOT `api_root()`, which follows TYPESAFE["base_url"]: that block
-    may point straight at api.typesafe.ai, where there is no chat route at all.
+    Deliberately NOT `api_root()`, which follows the Jev routes: a route may point
+    straight at api.typesafe.ai, where there is no chat route at all. And
+    deliberately not a localhost string of this module's own making — inside
+    `docker compose run` the gateway answers to the service name and `localhost`
+    is refused (measured for the image probe, same host, same port), so a
+    container pass asked the reader a question this machine could not reach.
+    `sync.gateway_root()` is the one place that knows which of the two this run is
+    in, and the image probe uses it too.
     """
-    base = os.environ.get(AGENT_BASE_ENV, "").strip() or AGENT_BASE_DEFAULT
-    return os.path.expandvars(base).rstrip("/") + CHAT_PATH
+    from sync import gateway_root
+    return gateway_root().rstrip("/") + CHAT_PATH
 
 
 def parse_digest(content: str) -> Optional[Dict[str, Any]]:

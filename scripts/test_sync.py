@@ -4697,5 +4697,109 @@ class TestHarnessOnlyModels:
         assert "openrouter-harness" in models
 
 
+class TestGatewayRoot:
+    """Where a run reaches the gateway, as opposed to where a client reaches it.
+
+    Measured 2026-10-18 inside the canonical `docker compose run`: the configured
+    `http://localhost:8080` answers `[Errno 111] Connection refused` while
+    `http://gomodel:8080` answers 200 — and `/.dockerenv` is what tells the two
+    environments apart. Before this, every compose-run pass that needed the
+    gateway (`--probe-images`, `--discover-agent`, the Jev judgment through the
+    gateway) failed in silence or needed a hand-typed `--image-gateway`.
+    """
+
+    def test_the_host_side_default_is_the_loopback_gateway(self, monkeypatch):
+        from sync import gateway_root
+        monkeypatch.delenv("GOMODEL_BASE_URL", raising=False)
+        monkeypatch.setattr("sync.in_container", lambda: False)
+        assert gateway_root() == "http://localhost:8080"
+
+    def test_an_explicit_base_url_wins_over_the_default(self, monkeypatch):
+        from sync import gateway_root
+        monkeypatch.setenv("GOMODEL_BASE_URL", "https://gw.enterpilot.io")
+        monkeypatch.setattr("sync.in_container", lambda: False)
+        assert gateway_root() == "https://gw.enterpilot.io"
+
+    def test_inside_a_container_a_loopback_url_becomes_the_compose_service(self, monkeypatch):
+        from sync import container_aware_gateway_url
+        monkeypatch.setattr("sync.in_container", lambda: True)
+        for url in ("http://localhost:8080", "http://127.0.0.1:8080"):
+            assert container_aware_gateway_url(url) == "http://gomodel:8080"
+
+    def test_the_port_of_a_swapped_loopback_url_is_kept(self, monkeypatch):
+        """8080 is this project's port, not a law: a mapped gateway keeps its own."""
+        from sync import container_aware_gateway_url
+        monkeypatch.setattr("sync.in_container", lambda: True)
+        assert container_aware_gateway_url("http://localhost:8081/v1") == \
+            "http://gomodel:8081/v1"
+
+    def test_a_host_that_is_not_loopback_is_never_rewritten(self, monkeypatch):
+        """The swap is a container-local fact about `localhost`, not a proxy rule —
+        rewriting a real hostname would send a remote gateway to a service name
+        that does not resolve."""
+        from sync import container_aware_gateway_url
+        monkeypatch.setattr("sync.in_container", lambda: True)
+        for url in ("https://api.typesafe.ai", "https://enterpilot.io",
+                    "http://192.168.0.106:8080"):
+            assert container_aware_gateway_url(url) == url
+
+    def test_on_the_host_a_loopback_url_is_left_alone(self, monkeypatch):
+        from sync import container_aware_gateway_url
+        monkeypatch.setattr("sync.in_container", lambda: False)
+        assert container_aware_gateway_url("http://localhost:8080") == "http://localhost:8080"
+
+    def test_a_hand_typed_localhost_flag_is_reached_in_the_container(self, monkeypatch):
+        """The flag is how a person fixes this today, and the mistake is common
+        enough that the code should survive it rather than refuse the draw."""
+        from sync import container_aware_gateway_url
+        monkeypatch.setattr("sync.in_container", lambda: True)
+        assert container_aware_gateway_url("http://localhost:8080") == "http://gomodel:8080"
+
+    def test_empty_and_unparsable_values_pass_through_unchanged(self):
+        """A caller that has no URL gets no URL, not a invented one."""
+        from sync import container_aware_gateway_url
+        assert container_aware_gateway_url("") == ""
+        assert container_aware_gateway_url("not a url") == "not a url"
+
+    def test_the_container_marker_is_the_only_thing_that_decides(self):
+        """`in_container` reads the well-known marker files and nothing else: no
+        env var a person can set wrong, no hostname guessing."""
+        import inspect
+        from sync import in_container, CONTAINER_MARKERS
+        assert CONTAINER_MARKERS == ("/.dockerenv", "/run/.containerenv")
+        src = inspect.getsource(in_container)
+        assert "CONTAINER_MARKERS" in src and "environ" not in src
+
+    def test_an_agent_config_keeps_the_url_its_client_can_reach(self):
+        """agents.py writes a `baseUrl` for a client running on the HOST, where
+        `gomodel:8080` is a hostname that does not resolve. So the container-aware
+        resolver must not enter that file — the two consumers want opposite values
+        from the same setting, which is why the swap is applied at the call sites
+        that run inside the container and never at write time."""
+        import inspect
+        import agents
+        assert "gateway_root" not in inspect.getsource(agents)
+        assert "container_aware_gateway_url" not in inspect.getsource(agents)
+
+    def test_the_gateway_root_is_resolved_in_one_place(self):
+        """Each domain used to invent its own answer to "where is the gateway":
+        `DEFAULT_IMAGE_GATEWAY` in providers.py, `DEFAULT_GATEWAY` in images.py,
+        `AGENT_BASE_ENV`/`AGENT_BASE_DEFAULT` in discovery.py. Four constants, two
+        environments, and only some of them right — the documented workaround was
+        for the user to hand-type `--gateway http://gomodel:8080` inside compose.
+        A per-domain default coming back quietly is how that split is re-created,
+        so the names are asserted absent rather than the behaviour asserted present
+        (the tests above cover the behaviour)."""
+        import discovery
+        import images
+        import providers
+        for module, gone in ((providers, "DEFAULT_IMAGE_GATEWAY"),
+                             (images, "DEFAULT_GATEWAY"),
+                             (discovery, "AGENT_BASE_ENV"),
+                             (discovery, "AGENT_BASE_DEFAULT")):
+            assert not hasattr(module, gone), \
+                f"{module.__name__}.{gone} is a second answer to one question"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
