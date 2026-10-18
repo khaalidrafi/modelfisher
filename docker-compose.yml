@@ -72,6 +72,13 @@ services:
       - PROVIDER_PROMPT_CACHE_PLANNER_ENABLED=false
       - GOMODEL_DEMO_MODE=false
 
+      # GoModel's jev provider resolves this name for its credential, and the
+      # credential IS TypeSafe's own key — interpolated here from .env at
+      # compose-parse time (compose handles the `export` prefix those lines
+      # use), so the secret never exists in a second file. Changing
+      # TYPESAFE_API_KEY in .env and re-running `compose up -d` is enough.
+      - JEV_API_KEY=${TYPESAFE_API_KEY}
+
       # CAREFUL EDITING THIS BLOCK: these values are typed per the GoModel
       # source (config/*.go), and a wrong shape is a crash loop, not a warning.
       # Measured 2026-10-18: CACHE_REFRESH_INTERVAL="60s" killed startup with
