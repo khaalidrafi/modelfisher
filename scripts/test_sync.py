@@ -3556,6 +3556,57 @@ class TestSyncProviderNoProbe:
                 "probe_url": "https://opencode.ai/zen/v1", "write_url": True,
                 "key_env": "OPENCODE_API_KEY"}
 
+    def test_a_fetch_failure_prints_the_providers_own_reason(self, monkeypatch, tmp_path,
+                                                              capsys):
+        """A 401 must say WHY, because "expired" and "missing" need opposite fixes.
+
+        Measured 2026-10-19: Zen answered this body, and the sync printed only
+        `Auth failed: HTTP 401`, so a dead key read as an absent one and the
+        reader went looking in .env instead of at the console.
+        """
+        import providers as sync_mod
+        import requests
+
+        class Resp:
+            status_code = 401
+            text = '{"error":{"message":"expired"}}'
+
+            def json(self):
+                return {"error": {"code": "api_key_expired",
+                                  "message": "This API key has expired. "
+                                             "Create a new API key in OpenCode Console"}}
+
+        resp = Resp()
+        boom = requests.exceptions.HTTPError("Auth failed: HTTP 401", response=resp)
+        monkeypatch.setattr(sync_mod, "fetch_models", lambda *a, **k: (_ for _ in ()).throw(boom))
+        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
+        monkeypatch.setattr(sync_mod, "PROVIDERS", {"opencode": {"free_suffix": "-free"}})
+        monkeypatch.setenv("OPENCODE_API_KEY", "a-real-looking-key")
+
+        sync_mod.sync_provider("opencode", self._prov(),
+                               {"providers": {}, "virtual_models": []},
+                               {"entries": {}}, self._args(tmp_path))
+        out = capsys.readouterr().out
+        assert "This API key has expired" in out
+
+    def test_the_reason_helper_invents_nothing_when_there_is_no_body(self):
+        """An empty string, not a guess: a transport error has no vendor sentence."""
+        import providers as sync_mod
+        import requests
+
+        assert sync_mod.fetch_failure_reason(ValueError("connection reset")) == ""
+
+        class Bare:
+            status_code = 503
+
+            def json(self):
+                raise ValueError("not json")
+            text = "Service Unavailable"
+
+        assert sync_mod.fetch_failure_reason(
+            requests.exceptions.HTTPError("x", response=Bare())) == "Service Unavailable"
+
+
     def _run(self, monkeypatch, tmp_path, dry_run=False, entry=None):
         import providers as sync_mod
         models = [

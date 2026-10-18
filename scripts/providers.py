@@ -1567,6 +1567,26 @@ def _extract_message(data) -> str:
     return str(data)
 
 
+def fetch_failure_reason(exc: Exception) -> str:
+    """What the provider itself said, when a failed listing fetch said anything.
+
+    A status code names a category; the body names the fix. Measured 2026-10-19:
+    Zen's answer to the listing call was `{"error":{"code":"api_key_expired",
+    "message":"This API key has expired. Create a new API key in OpenCode
+    Console…"}}`, and printing only "Auth failed: HTTP 401" sent the reader to
+    .env for a key that was there all along. So both fetch paths print this line
+    under the failure, and a transport error with no body prints nothing — this
+    helper never invents a reason.
+    """
+    resp = getattr(exc, "response", None)
+    if resp is None:
+        return ""
+    try:
+        return _extract_message(resp.json())
+    except Exception:
+        return (getattr(resp, "text", "") or "").strip()
+
+
 # --------------------------------------------------------------------------- #
 # Provider resolution
 # --------------------------------------------------------------------------- #
@@ -1879,6 +1899,9 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
                                       timeout=args.timeout)
         except Exception as e:
             print(f"  ❌ Failed to fetch models: {e}")
+            reason = fetch_failure_reason(e)
+            if reason:
+                print(f"     {reason}")
             return 0, 0, 0, []
 
         # A listing that states its own offer is cut here, in one place, so a
@@ -2065,13 +2088,9 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
                 continue
             
             print(f"  ❌ Failed to fetch models: HTTP {status}")
-            if e.response is not None:
-                try:
-                    err_data = e.response.json()
-                    msg = _extract_message(err_data)
-                except Exception:
-                    msg = e.response.text
-                print(f"     {msg}")
+            reason = fetch_failure_reason(e)
+            if reason:
+                print(f"     {reason}")
             return 0, 0, 0, []
         except requests.exceptions.RequestException as e:
             if attempt < args.retries:

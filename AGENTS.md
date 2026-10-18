@@ -787,6 +787,16 @@ keeps 128000. Verified on the live files: all 7 `groq/*` entries in Goose's
 ## Error handling
 
 - `_extract_message(data)` — extracts human-readable message from API errors. Checks if string → return as-is. Else checks `error.message`, `errors[0].message`, `message`. NEVER dumps full error object.
+- **A failed listing fetch prints the provider's own sentence, not just its status** —
+  `providers.fetch_failure_reason(exc)` is the one helper both fetch paths (the no-probe
+  branch and the retried probed loop) print under `❌ Failed to fetch models`. It returns
+  `""` when there is no response, so a transport error never grows an invented reason.
+  Measured 2026-10-19: Zen answered `401 {"error":{"code":"api_key_expired","message":
+  "This API key has expired. Create a new API key in OpenCode Console … Signing in again
+  will not renew this key."}}` and the old line was a bare `Auth failed: HTTP 401` — which
+  reads as *no key in .env*, the opposite fix from *a key that died*. A status code names a
+  category; only the body names the fix. Tests:
+  `test_sync.py::TestSyncProviderNoProbe::test_a_fetch_failure_prints_the_providers_own_reason`.
 - Transient codes `{408, 409, 425, 429, 500, 502, 503, 504}` → retry with exponential backoff. **One 429 is not**: a body naming a *period allowance* (`is_period_quota_exhausted()` / `USAGE_LIMIT_INDICATORS` — "you have reached your monthly usage limit", weekly/daily limits, "quota exceeded", "free allocation") returns `RATE_LIMITED_BUT_FREE` immediately, because backing off cannot un-spend a month. See "Free but quota-exhausted".
 - Permanent 4xx → cache failure, skip next run. Cache stored in `probe_cache.json` under `entries.<provider>.<model>`.
 - `fetch_models` is wrapped in a retry loop in the provider sync loop (`providers.py`) to handle transient network/HTTP errors during the model listing phase.
