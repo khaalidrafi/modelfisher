@@ -982,14 +982,16 @@ judgment requests; the next section covers which host answers and what a name me
 
 ### Which host answers Jev, and what a model name means there
 
-Three hosts can carry the one decision API. **Configured today: the first** — this account
-has TypeSafe's own key and no OpenRouter subscription, so nothing is proxied and no gateway
-provider is involved.
+Three hosts can carry the one decision API. **Configured today: the second** — the
+gateway's native `/v1/systemone`, live since 2026-10-18 (GoModel v0.1.99, the `jev`
+provider block written by the sync, `JEV_API_KEY` injected into the gateway container).
+The direct route (first row) still works and is the documented fallback; switching back
+means switching host, key env and model name together.
 
 | Host | `TYPESAFE` needs | What a `model` name looks like | Measured here |
 |---|---|---|---|
-| `https://api.typesafe.ai` (**configured**) | `api_key_env: TYPESAFE_API_KEY` | a bare name: `jev-latest`, `jev-preview`, the pinned `jev-1.13.0` | `jev-1.13.0` answered one noul question for 312 input tokens; `GET /v1/models` lists the two aliases |
-| GoModel native `POST {gateway}/v1/systemone` | GoModel **v0.1.98+** and TypeSafe's own key in the *gateway's* environment (`JEV_API_KEY`) | provider-qualified: `jev/jev-latest`, `jev/jev-1.13.0` — a bare name routes to a `jev` provider only while exactly one is configured | the installed image is v0.1.97, which answers `404 unknown API endpoint` |
+| `https://api.typesafe.ai` | `api_key_env: TYPESAFE_API_KEY` | a bare name: `jev-latest`, `jev-preview`, the pinned `jev-1.13.0` | `jev-1.13.0` answered one noul question for 312 input tokens; `GET /v1/models` lists the two aliases |
+| GoModel native `POST {gateway}/v1/systemone` (**configured**) | GoModel **v0.1.98+** and TypeSafe's own key in the *gateway's* environment (`JEV_API_KEY=${TYPESAFE_API_KEY}` in docker-compose.yml) | provider-qualified: `jev/jev-latest`, `jev/jev-1.13.0` — a bare name routes to a `jev` provider only while exactly one is configured | measured 2026-10-18 on v0.1.99: `jev/jev-1.13.0` answered a noul 200 (0.71), `jev/jev-latest` resolved to `jev-1.13.0`; a chat body with the same name refused with GoModel's own 400; the real batched `_judge_request` answered through the gateway (765 input tokens) |
 | GoModel passthrough `POST {gateway}/p/<name>/v1/systemone` | a `jev`- or `openrouter`-typed entry in `PROVIDERS` | whatever that provider serves — OpenRouter's are publisher-scoped: `typesafe/jev-1.13`, `~typesafe/jev-latest` | the route this repo used before; it is where the name shapes below came from |
 
 **The three name shapes are not interchangeable and mixing them fails loudly**: on
@@ -1021,22 +1023,24 @@ field). `list_models()` normalises the upstream (`{"models": …}`) and gateway/
   `"media": True` is still the non-chat gate for one: declared in config.yaml (allowlist mode
   needs the model), never probed, never folded into a chat VM, never offered to Goose/OpenCode.
   Chat routes with a jev model return `400` pointing at `/v1/systemone`.
-- **Cost tracking, if you ever route it through the gateway**: GoModel records usage under the
-  model that **answered**, and price resolution is operator override → **config.yaml model
-  metadata** → catalog, with Jev absent from that catalog — so `metadata.pricing` has to sit on
-  every declared id, `input_per_mtok` only (output tokens are free).
+- **Cost tracking through the gateway is wired**: GoModel records usage under the model
+  that **answered**, and price resolution is operator override → **config.yaml model
+  metadata** → catalog, with Jev absent from that catalog — so `metadata.pricing` sits on
+  every declared id (`input_per_mtok: 0.042` only; output tokens are free).
 
-**`PROVIDERS` no longer carries a `jev` entry.** What was removed is the OpenRouter-backed
-*instance*, which this account cannot pay for. GoModel's `jev` provider *type* is still
-supported by `providers.py` and held by
-`test_a_jev_provider_is_declared_without_ever_being_probed_or_pooled` with a synthetic entry,
-because a v0.1.98+ operator with a TypeSafe key in the gateway's environment can route Jev
-through the gateway. The stale block left in `config/config.yaml` is deleted by the ordinary
-stale-provider purge on the next real sync and the gateway picks that up by itself, through
-the auto-reload (see "Gateway auto-reload") — measured live: the purge printed
-`Purging stale provider(s) not in sync_config.py: jev`, the reload reported
-`config file loaded path=config/config.yaml providers=7` (down from 8), and `/v1/models`
-then served 99 models with no `jev/*` among them.
+**`PROVIDERS` carries a `jev` entry again** (2026-10-18): the gateway-native route above
+needed it, and what it holds is TypeSafe's own instance, not the old OpenRouter-backed one
+that this account cannot pay for. The block is `"type": "jev"`, `base_url
+https://api.typesafe.ai`, `api_key_env JEV_API_KEY`, `"media": True`, and the two ids
+`jev-1.13.0` / `jev-latest` declared with their pricing metadata — so it is written to
+`config.yaml` (allowlist mode checks the `model` field of a System One body), never probed,
+never pooled, never named in a client's model list. The credential reaches the gateway as
+`JEV_API_KEY=${TYPESAFE_API_KEY}` in docker-compose.yml: one key on the host, expanded in
+the *gateway's* environment when it loads `${JEV_API_KEY}`. A compose-level env change
+needs a container recreate (`docker compose up -d gomodel`), not `--reload`.
+`test_a_jev_provider_is_declared_without_ever_being_probed_or_pooled` pins the shape;
+`test_the_registry_judges_on_the_gateway` pins the live `TYPESAFE` triple (gateway host,
+`GOMODEL_MASTER_KEY`, `jev/`-prefixed name).
 
 Cost/limit behaviour (from the docs, and observed): **$42 per billion input tokens,
 output free**, 1,200 requests/min and 250k tokens/s, 64k tokens per request with 32k for

@@ -20,6 +20,14 @@ The real spec is [[file:AGENTS.md][AGENTS.md]] — read it first; this is only t
 - No =-image= pool holds a generator: on this account there is no working free
   image route (measured 2026-10-09; see AGENTS.md rule 4 of
   "Image-generation models"). =gmi-image= expired 2026-10-08 and was purged.
+- Jev now answers THROUGH the gateway: the =jev= provider is declared in
+  =sync_config.py= (+ =config.yaml=), =JEV_API_KEY=${TYPESAFE_API_KEY}= is
+  injected into the gomodel container by docker-compose.yml, and the
+  =TYPESAFE= block points at =http://localhost:8080/v1/systemone= with
+  =GOMODEL_MASTER_KEY= and the model name =jev/jev-1.13.0=. Measured live
+  2026-10-18 (noul 200, alias resolves, chat refused with GoModel's own 400,
+  real batched judgment =765 input tokens=). A compose env change needs
+  =docker compose up -d gomodel= (recreate), not =--reload=.
 
 ** The compose gotcha that bit this session
 
