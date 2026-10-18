@@ -1506,6 +1506,24 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - YAML output must be sanitized to prevent `&id`/`*id` anchor/alias spam.
 - Expand env vars (`os.path.expandvars`) for probing but write UNEXPANDED `${VAR}` to config.yaml so it stays portable.
 - A builder writes `round_robin` when it creates a list VM, and **the benchmark step then re-ranks and re-strategises it to `VM_STRATEGY_DEFAULT` (`failover`) for EVERY list VM whose targets any configured ranking covers** — `VM_RANKING_DEFAULT` (today `["aa-coding", "aa-intelligence"]`) applies to all of them, while `VM_BENCHMARK_RANKING` is for naming a ranking for one specific VM. `VM_BENCHMARK_RANKING` is currently `{}`, so it is `VM_RANKING_DEFAULT` that decides strategy, not that map — measured: a full sync flipped six cross-provider family pools (`gpt-oss-120b`, `gpt-oss-20b`, `qwen3.8-27b`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`, `glm-4.7-flash`) from `round_robin` to `failover` with no `VM_BENCHMARK_RANKING` entry involved. A *scoped* run (`--providers x`) prints `ranking 'aa-coding' was not computed this run, skipping` and leaves strategies alone, which is why the flip only shows up after a whole sync. Benchmark VMs use `failover`. **`-image` pools are always `round_robin`** — the images endpoint documents no failover — and `apply_vm_rankings()` must therefore never touch one; it is kept out by name (`build_image_vms` runs after the benchmark sync and re-asserts the strategy anyway).
+- **A host-side run with no benchmark key silently de-ranks the live config, and the
+  pools it breaks are exactly the ones every run rebuilds.** The keys live in `.env`,
+  which **compose** injects via `env_file` — a `uv run …` in a shell that never sourced
+  `.env` therefore has `AA_API_KEY` unset, prints `⚠️  aa: AA_API_KEY not set, skipping.`
+  and *continues*. Continuing is the damage: `apply_vm_rankings()` skips any VM whose
+  ranking "was not computed this run", so such a VM keeps the `round_robin` its builder
+  wrote when it created it. Measured 2026-10-18: the host-side discovery pass after a
+  container sync left **19 of 37 pools at `round_robin`** — all 19 `[cross-provider]`
+  family pools, because step 3 rebuilds those on *every* run, while a per-provider VM is
+  rewritten only when its provider is synced and so kept its older `failover`. No target
+  set changed (`free` 93 → 93), the gateway reloaded it, and `git diff --stat` showed 48
+  insertions / 48 deletions — noise. **Check a config by strategy, not by membership:**
+  `rg -c 'strategy: round_robin' config/config.yaml` (0 is the ranked answer today; the
+  `-image` pools are the one legitimate `round_robin` population, and there are 0 of
+  those right now). The repair is the canonical **unscoped** `docker compose run --rm
+  llmfisher`: resume state means it re-probes almost nothing, yet the benchmark step does
+  not depend on the provider fetches, so all 19 came back `failover` in one pass. Do not
+  "repair" it with a scoped `--providers` run — that is the still-open narrowing bug (#56).
 - **A generator never enters a chat path**: `split_models` → `filter_chat` drops it, so it is not probed *as chat*, not in `free`/per-provider/cross/benchmark/multimodal pools, and not in any client's model list — while STILL declared in `providers.<name>.models` with `metadata.modes: [image_generation]`, because allowlist mode checks the `model` field of an image body too. `image_pool_violations()` re-checks the whole finished config on every `save_config` and prints what broke rather than trusting the builders. GoModel does not enforce this for us: its docs state that modes/categories "drive dashboard grouping only — routing never blocks on them", so `/v1/chat/completions` will happily forward an image model.
 - **Being a generator is not evidence it can draw**: pooling additionally needs a fresh verdict in `probe_cache.json → images.<provider>.<model>` (`--probe-images`, 30-day TTL). A name read put 19 generators that answer `400`/`429` into *every* `-image` pool, and with no failover on that endpoint that is one failed draw in N. Declaration stays (the route may work later); only the pool waits for a picture. See rule 4 of "Image-generation models".
 - **A resumed sync re-reads no listing**, so capability changes that depend on a provider's `/models` payload (image detection is the case that found this) show up as zero until `--start-over`. Not a bug in the detection — a property of resume state; `--fresh` additionally discards the probe cache.
