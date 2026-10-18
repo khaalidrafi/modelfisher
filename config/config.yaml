@@ -1,8 +1,9 @@
 # GoModel config.yaml
-# Last auto-updated (benchmarks): 2026-10-18T08:32:08.356141
-# Benchmark VMs: aa-intelligence, aa-coding, aa-intelligence-multimodal, aa-coding-multimodal, arena-webdev, arena-webdev-multimodal, free, cloudflare, gemini, groq, zai, gemma-4-26b-a4b-it, gpt-oss-120b, gpt-oss-20b, qwen3.8-27b, glm-4.7-flash, openrouter, ollama-cloud, kilo, north-mini-code, dots-3-note-preview, lfm-2.5-2.6b, nemotron-3-nano-omni-30b-a3b-reasoning, nemotron-3-super-120b-a12b, nemotron-3-ultra-550b-a55b, nemotron-3.5-content-safety, nemotron-3.5-lightning, laguna-s-2.1, laguna-xs-2.1, tokenharbor, openrouter-harness, gmi, multimodal, gemma-4-31b-it, nemotron-3.5-super-vl, xing4.0-29b-a4b, beam, aa-intelligence (+), aa-coding (+), arena-webdev (+)
+# Last auto-updated (sync.py): 2026-10-18T09:30:39.667253
+# Providers synced: jev
+# Cross-provider virtual models: 19
 # Image-generation pools: 0 model(s)
-# Auto-managed by sync.py --benchmarks
+# Auto-managed by sync.py
 providers:
   cloudflare:
     type: openai
@@ -377,6 +378,25 @@ providers:
     - id: nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16
       description: ''
     base_url: https://api.gmi-serving.com/v1
+  jev:
+    type: jev
+    api_key: ${JEV_API_KEY}
+    models:
+    - id: jev-1.13.0
+      description: 'TypeSafe Jev: pinned build (thresholds in discovery.py were tuned against it)'
+      metadata:
+        pricing:
+          currency: USD
+          input_per_mtok: 0.042
+          output_per_mtok: 0
+    - id: jev-latest
+      description: 'TypeSafe Jev: alias, moves with each release'
+      metadata:
+        pricing:
+          currency: USD
+          input_per_mtok: 0.042
+          output_per_mtok: 0
+    base_url: https://api.typesafe.ai
 virtual_models:
 - source: free
   description: All free chat models from all providers

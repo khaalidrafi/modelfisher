@@ -120,6 +120,46 @@ PROVIDERS = {
         "keyless": True,
     },
 
+    # TypeSafe Jev as a first-class gateway provider — the shape
+    # test_campaign.py::test_a_jev_provider_is_declared_without_ever_being_probed_or_pooled
+    # pins, now real because the installed gateway is v0.1.99 (the native
+    # POST {gateway}/v1/systemone needs v0.1.98+; on v0.1.97 it answered
+    # "unknown API endpoint"). Through the gateway the call gets audit, usage
+    # and guardrails; the passthrough /p/jev/v1/systemone would forward
+    # byte-for-byte with none of it.
+    #
+    # The credential is TypeSafe's own key under the name GoModel's jev type
+    # resolves: docker-compose.yml injects JEV_API_KEY=${TYPESAFE_API_KEY}
+    # into the gateway container, so .env keeps exactly one line holding that
+    # secret and no copy of it exists anywhere else.
+    #
+    # Name shape on this route is provider-qualified: "jev/jev-1.13.0" (a bare
+    # name is api.typesafe.ai's shape, not a gateway's). "media": True is the
+    # non-chat gate — declared in config.yaml because allowlist mode checks
+    # the `model` of every System One body, never probed, never pooled, never
+    # in a client list. Pricing sits on every id because usage is recorded
+    # under the answering model and Jev is absent from GoModel's catalog;
+    # input tokens only — a System One answer's output tokens are free.
+    "jev": {
+        "type": "jev",
+        "base_url": "https://api.typesafe.ai",
+        "api_key_env": "JEV_API_KEY",
+        "media": True,
+        "models": [
+            {"id": "jev-1.13.0",
+             "description": "TypeSafe Jev: pinned build (thresholds in "
+                            "discovery.py were tuned against it)",
+             "metadata": {"pricing": {"currency": "USD",
+                                      "input_per_mtok": 0.042,
+                                      "output_per_mtok": 0}}},
+            {"id": "jev-latest",
+             "description": "TypeSafe Jev: alias, moves with each release",
+             "metadata": {"pricing": {"currency": "USD",
+                                      "input_per_mtok": 0.042,
+                                      "output_per_mtok": 0}}},
+        ],
+    },
+
     # ------------------------------------------------------------------ #
     # Non-built-in providers: no "type" key → defaults to "openai".
     # base_url is required and IS written to config.yaml.
@@ -579,29 +619,27 @@ DISCOVERY = {
 # TypeSafe System One models — the judgment layer behind `--discover`.
 #
 # Jev takes a `state` plus typed questions and returns a probability per
-# question, so it is NOT a chat model and nothing here gets probed. This
-# account holds TypeSafe's own key and no OpenRouter subscription, so the
-# judgment goes straight to api.typesafe.ai — no gateway hop, no provider to
-# declare the model in, no allowlist to satisfy.
+# question, so it is NOT a chat model and nothing here gets probed. Since
+# 2026-10-18 the judgment goes through the gateway: the `jev` provider in
+# PROVIDERS above declares the ids, docker-compose injects the TypeSafe key
+# into the gateway as JEV_API_KEY, and GoModel v0.1.99 serves the native
+# /v1/systemone. What that hop buys: audit, usage priced against the model's
+# metadata.pricing, and guardrails on `state`.
 #
-# The same body reaches two other hosts if you ever want them, and each wants
-# the name in its own shape:
-#   /v1/systemone on GoModel      native, needs v0.1.98+ and a TypeSafe key in the
-#                                 GATEWAY's environment; virtual models, guardrails on
-#                                 `state`, exact cache, failover, audit, usage. Name it
-#                                 provider-qualified: jev/jev-latest, jev/jev-1.13.0.
+# The same body reaches two other hosts, and each wants the name in its own
+# shape:
+#   https://api.typesafe.ai       direct; the bare names jev-1.13.0 /
+#                                 jev-latest / jev-preview. This is the fallback
+#                                 shape if the gateway hop ever costs more than
+#                                 it pays.
 #   /p/<name>/v1/systemone        passthrough on any GoModel, byte for byte, none of the
 #                                 above; the name is whatever that provider serves, so
 #                                 OpenRouter's publisher-scoped typesafe/jev-1.13.
 # A name from the wrong shape is refused with 400 Unknown model — measured, not
-# theorised: api.typesafe.ai rejects both `jev-1.13` and `typesafe/jev-1.13`.
+# theorised: api.typesafe.ai rejects both `jev-1.13` and `typesafe/jev-1.13`,
+# and the gateway refuses a bare `jev-1.13.0` as "unsupported model".
 # The line in effect is printed by `--list-typesafe`, which also asks one tiny
 # question and reports the build that replied.
-#
-# To route it through the gateway instead: add a `jev` provider (type jev,
-# api_key_env JEV_API_KEY — GoModel defaults its base_url to api.typesafe.ai),
-# declare its models, restart the gateway, and change the three fields below.
-# providers.py already supports that type; only the registry entry is gone.
 #
 # Pricing/rate limits (docs.typesafe.ai/models, 2026-09): $42 per BILLION input
 # tokens ($0.042/Mtok; output is free), 1,200 requests/min and 250k tokens/s,
@@ -625,29 +663,39 @@ DISCOVERY = {
 # --------------------------------------------------------------------------- #
 
 TYPESAFE = {
-    # TypeSafe's own host, with TypeSafe's own key: this account has no OpenRouter
-    # subscription, so there is no gateway route to take. Nothing about the request
-    # body changes — only where it goes, under which key, and what the model is called.
-    # A $VAR or ${VAR} here is expanded from the environment when the call is made.
-    "base_url": "https://api.typesafe.ai",
-    "api_key_env": "TYPESAFE_API_KEY",
-    # Pinned, measured: `jev-latest` answered as `jev-1.13.0`, and a pinned build is
-    # what keeps the accept thresholds below meaning the same thing next month. TypeSafe
-    # refuses a short form (`jev-1.13` -> 400 Unknown model) and any `publisher/name`
-    # form, which is OpenRouter's or a gateway's idea of a name, not this host's.
-    # Try another build for one run without an edit: TYPESAFE_MODEL=jev-preview.
-    "model": "jev-1.13.0",
+    # The gateway route, live since 2026-10-18: the installed GoModel is v0.1.99
+    # (the native /v1/systemone needs v0.1.98+), the `jev` provider above declares
+    # the models, and the call was measured end to end — `jev/jev-1.13.0` answered
+    # a noul question 200, /v1/chat/completions with the same name refused with
+    # GoModel's own "does not support chat completions" 400. Through the gateway
+    # every judgment lands in the audit trail and its cost resolves against the
+    # metadata.pricing block on the provider's ids ($0.042/Mtok input only).
+    #
+    # To go back to the direct hop: base_url "https://api.typesafe.ai",
+    # api_key_env TYPESAFE_API_KEY, model "jev-1.13.0" — the bare name is
+    # api.typesafe.ai's shape; a gateway wants the provider prefix, and mixing
+    # them fails every judgment with a 400 that looks like an auth problem
+    # (test_discovery.py::test_the_key_and_the_model_name_match_the_host_they_are_sent_to
+    # pins the triple). A $VAR or ${VAR} here is expanded from the environment
+    # when the call is made.
+    "base_url": "http://localhost:8080",
+    "api_key_env": "GOMODEL_MASTER_KEY",
+    # Pinned, measured twice: the alias `jev/jev-latest` answers as `jev-1.13.0`,
+    # and a pinned build is what keeps the accept thresholds below meaning the
+    # same thing next month. Only the two ids declared on the provider pass the
+    # allowlist — a third build (`jev-preview`) needs declaring there first.
+    # Try another name for one run without an edit: TYPESAFE_MODEL=jev/jev-latest.
+    "model": "jev/jev-1.13.0",
     "batch_size": 8,          # provider blocks judged per request (fan-out)
     "timeout": 60,            # seconds per request
     "retries": 3,             # on 429/529 + transient codes, honouring retry-after
 
-    # What each name in "model" means, for `--list-typesafe` to print. Measured against
-    # this account: all three answer, and the two aliases resolve to the pinned build.
-    # Listing is the weak proof — /v1/models here shows only the aliases — so
-    # --list-typesafe also sends one tiny question and reports the build that replied.
+    # What each name in "model" means, for `--list-typesafe` to print. Gateway
+    # shape: the names carry the provider prefix, and /v1/models lists exactly
+    # the declared ids. --list-typesafe still sends one tiny question and
+    # reports the build that actually replied.
     "models": {
-        "jev-1.13.0": "pinned: the build measured today (thresholds tuned against it)",
-        "jev-latest": "alias: newest release, moves when TypeSafe ships",
-        "jev-preview": "alias: pre-release line, answers here as jev-1.13.0 today",
+        "jev/jev-1.13.0": "pinned: the build measured today (thresholds tuned against it)",
+        "jev/jev-latest": "alias: newest release, answers here as jev-1.13.0 today",
     },
 }

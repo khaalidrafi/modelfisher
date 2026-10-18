@@ -1591,19 +1591,22 @@ def test_batching_follows_the_configured_size(monkeypatch):
 # The same request, pointed at the GoModel gateway
 # --------------------------------------------------------------------------- #
 
-def test_the_registry_judges_on_typesafe_own_host(monkeypatch):
+def test_the_registry_judges_on_the_gateway(monkeypatch):
     """sync_config.py's real TYPESAFE block: which host, which key, which name.
 
-    The account here is a direct TypeSafe key, not an OpenRouter subscription, so the
-    request goes straight to api.typesafe.ai — no gateway hop, no provider prefix, no
-    model allowlist to declare ids in. The body is the same whoever answers, so this
-    asserts only where it goes and under what name.
+    Configured 2026-10-18: Jev is reached through the GoModel gateway's native
+    /v1/systemone (GoModel v0.1.99 + the `jev` provider block in sync_config.py),
+    so the request goes to the gateway under its master key and the model name
+    carries the `jev/` provider prefix — the opposite triple from the direct
+    api.typesafe.ai route, which still works and is documented in sync_config.py.
+    The body is the same whoever answers, so this asserts only where it goes and
+    under what name.
     """
     import sync_config as sc
     # This suite redirects Jev at a fake host everywhere else; here the real block is
     # the thing under test, so put it back and hand it a key of its own naming.
     monkeypatch.setattr(d, "typesafe_registry", lambda: dict(sc.TYPESAFE))
-    monkeypatch.setenv(sc.TYPESAFE["api_key_env"], "ts-test-key")
+    monkeypatch.setenv(sc.TYPESAFE["api_key_env"], "gw-test-key")
     sent = []
     monkeypatch.setattr(d.requests, "post",
                         lambda url, headers=None, json=None, timeout=None:
@@ -1614,10 +1617,11 @@ def test_the_registry_judges_on_typesafe_own_host(monkeypatch):
                                                 "usage": {"input_tokens": 12}}))
     assert d.system_one("state", {"q": d.Noul("q?")})["q"] == pytest.approx(0.7)
     url, headers, body = sent[0]
-    assert url == "https://api.typesafe.ai/v1/systemone"
-    assert headers["Authorization"] == "Bearer ts-test-key"
-    # A name carrying a "/" is the gateway/OpenRouter shape; the direct host 400s it.
-    assert body["model"] == sc.TYPESAFE["model"] and "/" not in body["model"]
+    assert url == sc.TYPESAFE["base_url"].rstrip("/") + "/v1/systemone"
+    assert "api.typesafe.ai" not in url  # the gateway answers, not the vendor host
+    assert headers["Authorization"] == "Bearer gw-test-key"
+    # The gateway shape: a provider-prefixed name, matched by its models allowlist.
+    assert body["model"] == sc.TYPESAFE["model"] and body["model"].startswith("jev/")
 
 
 def test_a_base_url_of_an_environment_variable_is_expanded(monkeypatch):
