@@ -7,6 +7,7 @@ Run with: uv run python -m pytest scripts/test_sync.py -v
 import json
 import os
 import sys
+import argparse
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -316,10 +317,27 @@ class TestQuotaExhaustedIsFree:
         "daily limit exceeded",
         "Free quota exhausted; resets on the 1st",
         "you are out of quota for today",
+        # StepFun's TPM cap, verbatim from the gateway log 2026-10-10.
+        'request limited TPM reached, current: 278994335, limit: 250000000. '
+        'Please top up at https://platform.stepfun.ai/top-up.',
     ])
     def test_wordings_that_name_a_period_allowance(self, body):
         from providers import is_period_quota_exhausted
         assert is_period_quota_exhausted(body) is True
+
+    def test_a_spent_tpm_minute_429_is_free(self, monkeypatch):
+        """The live wording, through the real probe. StepFun's cap is a minute's
+        token allowance, so it names neither month nor week — and it is still an
+        allowance that ran out, not "this model costs money". Before this the
+        kilo/stepfun leg's spent minute was a plain 429: retried, then failed."""
+        result, calls = self._probe(monkeypatch, self._resp(
+            429,
+            '{"error":{"message":"request limited TPM reached, current: '
+            '278994335, limit: 250000000. Please top up at '
+            'https://platform.stepfun.ai/top-up."}}'))
+        assert result.status == ProbeResult.RATE_LIMITED_BUT_FREE
+        assert result.is_free is True
+        assert len(calls) == 1
 
     @pytest.mark.parametrize("body", [
         "this model is not included in your free usage",
@@ -1722,12 +1740,14 @@ class TestSyncOpencodeConfig:
 class TestSyncOpencodeZen:
     """`"client_only": True` in sync_config.py routes Zen's `-free` ids here.
 
-    The registry does not declare that flag today — Zen is gateway-routed into its
-    own isolated `opencode` VM (see `aggregate_vm_excluded`) — but the branch stays
-    supported, because which of the two a provider is is the user's call to make in
-    sync_config.py and not something this code should hard-code. So every test here
-    states the declaration it is testing (the autouse fixture) rather than reading
-    the live registry.
+    The live registry declares that flag (2026-10-11): Zen's free tier is
+    session-bound — OpenCode's `/connect` stores the key in
+    ~/.local/share/opencode/auth.json and upstream answers a gateway forward
+    with 403 "OpenCode's free tier can only be used from within OpenCode" (6 of
+    7 caught ids, measured). The tests still state the declaration they are
+    testing through the autouse fixture rather than reading the live registry,
+    because the branch is the user's call to make in sync_config.py and not
+    something this code should hard-code.
 
     The reason the branch exists is read off the docs, not inferred from a failure:
     opencode.ai/docs/zen serves each model on its own endpoint with its own AI SDK
@@ -1839,28 +1859,42 @@ class TestSyncOpencodeZen:
 
 
 # --------------------------------------------------------------------------- #
-# OpenCode Zen declared gateway-routed: one VM, isolated, and OpenCode uses it
+# OpenCode Zen: gateway-routed is the shape a user may still choose
 # --------------------------------------------------------------------------- #
 
 class TestOpencodeGatewayRouted:
-    """What the registry declares today: `"aggregate_vm_excluded": True`.
+    """The live registry declares `"client_only": True` today (see
+    TestClientAgentScope), so Zen reaches OpenCode through its own provider
+    block. Declaring no flags at all — an ordinary provider — is the other legal
+    shape, and this class holds its behaviour with the live registry out of the
+    way, so editing one flag cannot quietly change what the other shape does.
 
-    Zen then reaches OpenCode the way every other catch does — through the
-    gateway — but confined to its own `opencode` VM instead of diluted into
-    `free` and the cross-provider pools. Two things follow, and both are tested
-    against the live `sync_config.PROVIDERS` so the two shapes cannot silently
-    swap: the pool is isolated, and OpenCode's own file has one block.
+    Both exclusions are non-negotiable either way: `is_vm_excluded()` is True
+    because the `-free` ids must never join a shared pool (they are free only
+    inside OpenCode), and `is_client_excluded()` is True under `client_only`
+    because a chat client offered a gateway route gets a 403 on the first call.
     """
 
-    def test_the_registry_declares_the_isolated_shape(self):
-        from providers import (is_aggregate_excluded, is_client_only,
-                               is_vm_excluded, is_client_excluded)
-        assert is_aggregate_excluded("opencode") is True
-        assert is_client_only("opencode") is False
-        assert is_vm_excluded("opencode") is True        # out of the shared pools
-        assert is_client_excluded("opencode") is False   # but callable by a client
+    FAKE = {"opencode": {"base_url": "https://opencode.ai/zen/v1",
+                         "free_suffix": "-free"}}
 
-    def test_opencodes_own_file_carries_one_block_naming_the_gateway_pool(self, tmp_path):
+    def test_a_plain_provider_is_neither_client_excluded_nor_pool_excluded(
+            self, monkeypatch):
+        """No flags: reachable by a client through the gateway, and pooled like
+        any other catch — the shape this repo shipped first, kept honest."""
+        import providers
+        monkeypatch.setattr(providers, "PROVIDERS", dict(self.FAKE))
+        from providers import is_client_excluded, is_vm_excluded
+        assert is_client_excluded("opencode") is False
+        assert is_vm_excluded("opencode") is False
+
+    def test_the_gateway_block_names_them_when_not_client_only(self, monkeypatch,
+                                                               tmp_path):
+        """Without the flag the ids are an ordinary provider's, so OpenCode's
+        block for the gateway carries them — the failure the user reported was
+        that this was true WITH the flag."""
+        import providers
+        monkeypatch.setattr(providers, "PROVIDERS", dict(self.FAKE))
         config = {
             "providers": {"groq": {"models": [{"id": "llama-3.1-8b"}]},
                           "opencode": {"models": [{"id": "mimo-v2.5-free"}]}},
@@ -1872,7 +1906,6 @@ class TestOpencodeGatewayRouted:
         oc_path = tmp_path / "opencode.jsonc"
         note = sync_opencode(config, oc_path)
         providers_block = json.loads(oc_path.read_text())["provider"]
-        # No Zen block: the ids answer through the gateway now.
         assert list(providers_block) == ["gomodel"]
         models = providers_block["gomodel"]["models"]
         assert "opencode" in models and "opencode/mimo-v2.5-free" in models
@@ -1884,19 +1917,30 @@ class TestOpencodeGatewayRouted:
 # --------------------------------------------------------------------------- #
 
 class TestClientAgentScope:
-    """An `aggregate_vm_excluded` provider is isolated from the *pools*, but every
-    client used to be handed its models anyway: `is_client_excluded()` asks "may any
-    chat client call this?" and OpenCode Zen answers yes, because the gateway really
-    does reach `opencode/*` — six of the seven caught ids with a 403 ("OpenCode's
-    free tier can only be used from within OpenCode"). Measured on the real files:
-    goose's gomodel.json and qoder's settings.json each named 9 `opencode` entries
-    (7 models + the VM + a router id) that fail on the first call in a client that
-    is not OpenCode.
+    """An `aggregate_vm_excluded` provider is isolated from the *pools*, and a
+    `client_only` one is isolated from the clients too — Zen is the second
+    today. Zen's free tier is session-bound: OpenCode's `/connect` stores the
+    key in ~/.local/share/opencode/auth.json, and a gateway forward answers 403
+    "OpenCode's free tier can only be used from within OpenCode" on 6 of the 7
+    caught ids (measured 2026-10-04). So goose's gomodel.json and qoder's
+    settings.json each carried 9 `opencode` entries — 7 models plus the VM and
+    a router id — that failed on the first call in a client that is not
+    OpenCode, while opencode.jsonc's own gomodel block offered the same nine
+    through a route that cannot serve them.
 
-    So the pools and the clients are two questions, and the second one needs to know
-    *which* client asks. `"client_agents": ["opencode"]` in sync_config.py is that
-    answer, and it fails closed: a list builder that names no client gets a
-    restricted provider's models dropped, never offered to everything."""
+    The two confinements answer two different questions and `client_only` is
+    the stronger one: `is_vm_excluded()` keeps an id out of a shared pool,
+    `is_client_excluded()` keeps it out of every client's list — and then
+    `build_zen_provider()` writes the ids into OpenCode's own `provider.opencode`
+    block, which is the only route that works. The models are not lost, they
+    move.
+
+    `"client_agents": ["opencode"]` is a third, weaker question — which client
+    may name a *gateway-reachable* provider — and it stays in the registry
+    beside `client_only` because it is what decides for a provider that keeps
+    its VM. It fails closed: a list builder that names no client gets a
+    restricted provider's models dropped, never offered to everything.
+    """
 
     CONFIG = {
         "providers": {
@@ -1933,11 +1977,20 @@ class TestClientAgentScope:
         from providers import client_may_offer
         assert client_may_offer("opencode", None) is False
 
-    def test_the_registry_scopes_opencode_to_the_opencode_client(self):
+    def test_the_registry_declares_opencode_client_only(self):
+        """The live registry, read as it will sync. `client_only` implies the
+        other three gates, so the four predicates are asserted together — that
+        is what stops a half-edited flag from shipping a leak."""
+        from providers import (is_aggregate_excluded, is_client_only,
+                               is_vm_excluded, is_client_excluded)
+        assert is_client_only("opencode") is True
+        assert is_vm_excluded("opencode") is True       # no shared pool
+        assert is_client_excluded("opencode") is True   # no client's gateway list
+        # The per-client scope stays declared beside it: it is what decides for
+        # a provider that keeps its VM, and a reader should see both answers.
         from sync_config import PROVIDERS
         assert PROVIDERS["opencode"]["client_agents"] == ["opencode"]
-        # Scoping is not the same as unreachable: the gateway still serves the VM.
-        assert PROVIDERS["opencode"].get("client_only") is None
+        assert is_aggregate_excluded("opencode") is True
 
     # --- the two list builders, per client --------------------------------- #
 
@@ -1948,19 +2001,25 @@ class TestClientAgentScope:
         assert any(m.startswith("groq/") for m in collect_model_ids(self.CONFIG, agent="goose"))
         assert "free" in collect_model_ids(self.CONFIG, agent="goose")
 
-    def test_the_opencode_client_still_gets_its_models_and_its_vm(self):
-        models = collect_model_ids(self.CONFIG, agent="opencode")
-        assert "opencode/mimo-v2.5-free" in models
-        assert "opencode" in models
-        assert "groq/llama-3.1-8b" in models
+    def test_no_client_gets_a_client_only_id_through_the_gateway(self):
+        """Every client, including OpenCode itself: the gateway route answers 403
+        on 6 of 7 caught ids, so no list may name one — not even the list of the
+        client the ids belong to. `None` (no client named) is included because a
+        builder that forgets to ask must still fail closed."""
+        for agent in ("opencode", "goose", "qoder", None):
+            models = collect_model_ids(self.CONFIG, agent=agent)
+            assert not self._names_opencode(models), (agent, models)
+        # The rest of the gateway is unaffected.
+        for agent in ("opencode", "goose", "qoder"):
+            assert "groq/llama-3.1-8b" in collect_model_ids(self.CONFIG, agent=agent)
 
-    def test_the_opencode_provider_block_is_built_for_the_opencode_client(self):
-        """`build_gomodel_provider` writes OpenCode's own file, so it is the one
-        caller that must see the scoped names."""
+    def test_the_opencode_provider_block_holds_no_opencode_name(self):
+        """`build_gomodel_provider` is the one caller that writes OpenCode's own
+        file, and it obeys the same rule when asked for OpenCode itself — the
+        leak the user reported was exactly this file naming `opencode/*`."""
         provider = build_gomodel_provider(self.CONFIG, agent="opencode")
-        assert "opencode" in provider["models"]
-        assert "opencode/mimo-v2.5-free" in provider["models"]
-        # And it obeys the same rule when asked for another client.
+        assert not self._names_opencode(provider["models"])
+        assert "groq/llama-3.1-8b" in provider["models"]
         other = build_gomodel_provider(self.CONFIG, agent="qoder")
         assert not self._names_opencode(other["models"])
 
@@ -1980,11 +2039,45 @@ class TestClientAgentScope:
         assert not self._names_opencode(
             json.loads(out.read_text())["providers"][QODER_PROVIDER_ID]["model"])
 
-    def test_opencodes_own_file_keeps_them(self, tmp_path):
+    def test_opencodes_own_file_keeps_them_in_zens_own_block(self, tmp_path):
+        """The ids do not vanish, they move: the gomodel block loses them and
+        `provider.opencode` gains them — ids only, because OpenCode's built-in
+        provider already knows each Zen model's own endpoint. This is the
+        measured fix for the live file, which had the nine gateway names and no
+        Zen block at all."""
         oc_path = tmp_path / "opencode.jsonc"
-        sync_opencode(self.CONFIG, oc_path)
-        models = json.loads(oc_path.read_text())["provider"]["gomodel"]["models"]
-        assert "opencode" in models and "opencode/mimo-v2.5-free" in models
+        note = sync_opencode(self.CONFIG, oc_path)
+        providers_block = json.loads(oc_path.read_text())["provider"]
+        assert sorted(providers_block) == ["gomodel", "opencode"]
+        assert not self._names_opencode(providers_block["gomodel"]["models"])
+        zen_models = providers_block["opencode"]["models"]
+        assert sorted(zen_models) == ["mimo-v2.5-free", "space-bunny-free"]
+        # ids only: no npm, no baseURL overriding Zen's per-model routing
+        assert set(zen_models["mimo-v2.5-free"]) == {"name"}
+        assert "2 Zen" in note
+
+    def test_the_live_registry_routes_the_live_ids_into_zens_block(self):
+        """The registry as it syncs today, through the real builders: no list
+        names `opencode/*` through the gateway — not goose's, not qoder's, not
+        OpenCode's own gateway block — and Zen's block carries the ids. The
+        caught ids are the live ones a sync measured, added to a copy of the
+        registry entry because `build_zen_provider` reads what the sync wrote."""
+        from sync_config import PROVIDERS
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "llama-3.1-8b"}]},
+                "opencode": dict(PROVIDERS["opencode"], **{"models": [
+                    {"id": "space-bunny-free"},   # the one id the gateway served
+                    {"id": "mimo-v2.5-free"},     # 403 through the gateway
+                ]}),
+            },
+        }
+        for agent in ("goose", "qoder", "opencode"):
+            assert not self._names_opencode(collect_model_ids(config, agent=agent))
+        zen = build_zen_provider(config)
+        assert zen is not None, "client_only must route the ids into Zen's block"
+        assert sorted(zen["models"]) == ["mimo-v2.5-free", "space-bunny-free"]
+        assert all(set(v) == {"name"} for v in zen["models"].values())
 
 
 # --------------------------------------------------------------------------- #
@@ -2790,9 +2883,11 @@ class TestGooseProvider:
         assert p["engine"] == "openai"
         assert p["api_key_env"] == "GOMODEL_MASTER_KEY"
         assert p["base_url"] == "http://localhost:8080/v1/chat/completions"
-        # goose 1.28 requires context_limit on every model entry
+        # goose 1.28 requires context_limit on every model entry; a groq/* id
+        # gets Groq's real ceiling (max_tokens must be <= 16384) instead of the
+        # blanket default, or every failover leg to Groq is rejected upstream.
         assert p["models"] == [{"name": "free", "context_limit": 128000},
-                               {"name": "groq/m1", "context_limit": 128000}]
+                               {"name": "groq/m1", "context_limit": 16384}]
         assert p["supports_streaming"] is True
 
     def test_pick_default_prefers_free_vm(self):
@@ -4429,6 +4524,173 @@ class TestGooseModelNamesOnly:
         sync_goose(gomodel_config, out, {"store_secret": False})
         names = [m["name"] for m in json.loads(out.read_text())["models"]]
         assert names == ["groq/m1", "free"]
+
+
+class TestPerModelAgentLimits:
+    """Per-model context/output limits for agent configs (preventing Groq 16384 token ceiling failures)."""
+
+    def test_groq_models_get_constrained_limits_in_goose(self):
+        from agents import build_custom_provider
+        # Provider is detected from model ID prefix (groq/), not from config
+        provider = build_custom_provider(["groq/allam-2-7b", "gemini/gemini-3.8-flash"])
+        models_map = {m["name"]: m for m in provider["models"]}
+        assert models_map["groq/allam-2-7b"]["context_limit"] <= 16384
+        assert models_map["gemini/gemini-3.8-flash"]["context_limit"] == 128000
+
+    def test_groq_models_get_constrained_limits_in_minimax(self):
+        from agents import build_minimax_entry
+        entry = build_minimax_entry(["groq/allam-2-7b", "gemini/gemini-3.8-flash"], "key")
+        assert entry["models"]["groq/allam-2-7b"]["limit"]["context"] <= 16384
+        assert entry["models"]["groq/allam-2-7b"]["limit"]["output"] <= 4096
+        assert entry["models"]["gemini/gemini-3.8-flash"]["limit"]["context"] == 128000
+
+
+
+class TestHarnessOnlyModels:
+    """Harness-only detection is response-driven, and the ids never enter a chat pool."""
+
+    HARNESS_BODY = ('{"error":{"message":"thinkingmachines/inkling:free is only '
+                    'available on agentic harnesses. Try plugging it into a coding agent"}}')
+
+    def test_probe_reason_words_are_the_signal(self):
+        from providers import is_harness_reason, is_harness_model
+        assert is_harness_reason(self.HARNESS_BODY)
+        assert not is_harness_reason("invalid API key")
+        assert not is_harness_reason("")
+        assert is_harness_model({"id": "x", "_probe_reason": self.HARNESS_BODY})
+        assert not is_harness_model({"id": "thinkingmachines/inkling:free",
+                                     "description": "a normal description"})
+
+    def test_harness_targets_reads_harness_pools(self):
+        from providers import harness_targets
+        config = {"virtual_models": [
+            {"source": "openrouter-harness",
+             "targets": [{"model": "openrouter/thinkingmachines/inkling:free"}]},
+            {"source": "free",
+             "targets": [{"model": "groq/m1"}]},
+        ]}
+        assert harness_targets(config) == {"openrouter/thinkingmachines/inkling:free"}
+
+    def test_cross_provider_skips_harness_ids(self):
+        from providers import build_cross_provider_vms
+        config = {
+            "providers": {
+                "openrouter": {"models": [{"id": "thinkingmachines/inkling:free"},
+                                          {"id": "good/model:free"}]},
+                "kilo": {"models": [{"id": "thinkingmachines/inkling:free"},
+                                    {"id": "good/model:free"}]},
+            },
+            "virtual_models": [
+                {"source": "openrouter-harness",
+                 "targets": [{"model": "openrouter/thinkingmachines/inkling:free"}]},
+            ],
+        }
+        build_cross_provider_vms(config)
+        pool_models = [t["model"] for vm in config["virtual_models"]
+                       if isinstance(vm, dict) and "[cross-provider]" in vm.get("description", "")
+                       for t in vm.get("targets", [])]
+        assert not any("inkling" in m for m in pool_models)
+        assert any("good/model:free" in m for m in pool_models)
+
+    def test_benchmark_target_map_skips_harness_ids(self):
+        from benchmarks import build_target_map
+        config = {
+            "providers": {"openrouter": {"models": [
+                {"id": "thinkingmachines/inkling:free"},
+                {"id": "good/model:free"}]}},
+            "virtual_models": [
+                {"source": "openrouter-harness",
+                 "targets": [{"model": "openrouter/thinkingmachines/inkling:free"}]},
+            ],
+        }
+        tm = build_target_map(config)
+        values = set(tm.values())
+        assert "openrouter/thinkingmachines/inkling:free" not in values
+        assert "openrouter/good/model:free" in values
+
+    def test_no_probe_flow_pools_harness_refusals_in_name_harness(self, monkeypatch):
+        """End to end on the no-probe branch: a listing that states free ids, a
+        probe that answers 'only available on agentic harnesses' for one of them
+        → that id gets its own <name>-harness VM and no `free` target."""
+        import providers
+        config = {"providers": {}, "virtual_models": []}
+        monkeypatch.setattr(providers, "is_no_probe", lambda name: True)
+        monkeypatch.setattr(providers, "get_no_probe_filter",
+                            lambda name: (lambda mid: mid.endswith(":free")))
+        monkeypatch.setattr(providers, "fetch_models", lambda *a, **k: [
+            {"id": "good/model:free", "description": "d"},
+            {"id": "thinkingmachines/inkling:free", "description": "i"},
+        ])
+        monkeypatch.setattr(providers, "split_models",
+                            lambda name, ms: (ms, []))
+
+        def fake_probe(name, gtype, url, key, mid, **k):
+            if "inkling" in mid:
+                return providers.ProbeResult(providers.ProbeResult.FAILED, 403,
+                                             TestHarnessOnlyModels.HARNESS_BODY)
+            return providers.ProbeResult(providers.ProbeResult.OK, 200)
+        monkeypatch.setattr(providers, "probe_model", fake_probe)
+
+        args = argparse.Namespace(dry_run=False, timeout=10, api_key=None)
+        cfg_prov = {"gomodel_type": "openai", "is_builtin": True,
+                    "probe_url": "https://openrouter.ai/api/v1",
+                    "write_url": False, "key_env": "OPENROUTER_API_KEY"}
+        monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+        providers.sync_provider("openrouter", cfg_prov, config, {}, args)
+        vms = {vm["source"]: vm for vm in config["virtual_models"] if isinstance(vm, dict)}
+        assert "openrouter-harness" in vms
+        harness_models = [t["model"] for t in vms["openrouter-harness"]["targets"]]
+        assert harness_models == ["openrouter/thinkingmachines/inkling:free"]
+        free_targets = [t["model"] for vm in vms.values() if vm.get("source") == "free"
+                        for t in vm.get("targets", [])]
+        assert all("inkling" not in t for t in free_targets)
+        # still declared — the harness VM needs it allowlisted
+        declared = [m["id"] for m in config["providers"]["openrouter"]["models"]]
+        assert "thinkingmachines/inkling:free" in declared
+
+
+    def test_multimodal_vm_subtracts_harness_ids(self):
+        from providers import build_multimodal_vm
+        config = {"virtual_models": [
+            {"source": "openrouter-harness",
+             "targets": [{"model": "openrouter/thinkingmachines/inkling:free"}]},
+        ]}
+        n = build_multimodal_vm(config, [("openrouter", "thinkingmachines/inkling:free"),
+                                         ("gemini", "gemini-3.5-flash-lite")])
+        mm = [vm for vm in config["virtual_models"]
+              if isinstance(vm, dict) and vm.get("source") == "multimodal"][0]
+        models = [t["model"] for t in mm["targets"]]
+        assert models == ["gemini/gemini-3.5-flash-lite"]
+        assert n == 1
+
+
+    def test_client_lists_drop_harness_ids_keep_the_pool(self):
+        """A chat client may name the `-harness` VM (it is an agentic harness —
+        that is the route the pool exists to give) but never the bare id: a
+        plain /chat/completions call at `openrouter/thinkingmachines/inkling:free`
+        is the 403 the pool was built to route around. Measured 2026-10-10 —
+        after the pools were fixed, the live goose/qoder/minimax configs still
+        named both ids, i.e. three pickers whose first call failed."""
+        from agents import collect_model_ids, build_gomodel_provider
+        config = {
+            "providers": {"openrouter": {"models": [
+                {"id": "thinkingmachines/inkling:free"},
+                {"id": "good/model:free"}]}},
+            "virtual_models": [
+                {"source": "free",
+                 "targets": [{"model": "openrouter/good/model:free"}]},
+                {"source": "openrouter-harness",
+                 "targets": [{"model": "openrouter/thinkingmachines/inkling:free"}]},
+            ],
+        }
+        ids = collect_model_ids(config, agent="goose")
+        assert "openrouter/thinkingmachines/inkling:free" not in ids
+        assert "openrouter/good/model:free" in ids
+        assert "openrouter-harness" in ids
+        models = build_gomodel_provider(config, agent="opencode")["models"]
+        assert "openrouter/thinkingmachines/inkling:free" not in models
+        assert "openrouter/good/model:free" in models
+        assert "openrouter-harness" in models
 
 
 if __name__ == "__main__":

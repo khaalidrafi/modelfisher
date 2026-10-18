@@ -66,11 +66,25 @@ All flags from the table below work with any of the above forms.
 
 ### Docker considerations
 
-- **The image bakes `scripts/` (`COPY scripts/ ./scripts/`) — it is NOT bind-mounted.** So a
-  code change is invisible inside compose until `docker compose build llmfisher`. On this
-  machine that rebuild is fast: `pyproject.toml`/`uv.lock` are copied first, so an
-  unchanged dependency set reuses the `uv sync` layer and only the `COPY scripts/` layer
-  re-runs (~50 s here).
+- **`scripts/` is bind-mounted at `/app/scripts`, so the container loads the live
+  code.** The `COPY scripts/` in the Dockerfile remains — it makes the image
+  self-contained — but the bind overlays it, and the installed CLI imports from
+  `/app/scripts` (`docker compose run --entrypoint python llmfisher -c "import
+  scripts.cli; print(scripts.cli.__file__)"` → `/app/scripts/cli.py`). So an edit
+  to `providers.py` takes effect on the next `docker compose run` with **no
+  rebuild**. The rebuild only costs the layer where `pyproject.toml`/`uv.lock`
+  changed (~50 s here for an unchanged dependency set).
+  **This mount is not cosmetic, and it is the reason a fixed bug can look alive:**
+  without it the container runs whatever `COPY` captured at build time. Measured
+  2026-10-11 — the image was built 01:21, `providers.py` was edited 10:32, and a
+  10:40 `compose run` re-wrote the `opencode` client-only VM that the 10:32 code
+  existed to prune, so the prune looked broken (source string `All opencode
+  models (client-only, unprobed)` matched no code in the tree, because it was
+  written by the old shape). Verify with a one-liner before trusting any
+  "the fix did not work" reading:
+  `docker compose run --rm --entrypoint python llmfisher -c "import sys; sys.path.insert(0,'/app/scripts'); import providers; print(providers.__file__)"`
+  should say `/app/scripts/providers.py`, and a marker function dropped into that
+  file should appear — both confirmed on the mounted setup.
 - API keys are injected as environment variables at container runtime
 - `probe_cache.json` should be mounted as a volume for persistence across runs
 - `config/config.yaml` is the output that GoModel gateway reads
@@ -479,8 +493,8 @@ object (a listing answering `"pricing": "0"`) is refused too rather than raising
 whole run with no config written. Measured: every OpenRouter image model is paid,
 so OpenRouter contributes none.
 
-Measured live (canonical `docker compose build` → `run`, after a rebuild — the image
-bakes `scripts/`):
+Measured live (canonical `docker compose run`; the scripts/ bind means no rebuild is
+needed for a code change — see Docker considerations):
 
 ```
   🖼  10 image model(s) — declared for /v1/images/generations, kept out of chat, not probed
@@ -579,8 +593,8 @@ session affinity and live logs reset, rate-limit windows survive. `POST /admin/r
 is *not* a substitute — it refreshes provider catalogs/admin data without re-reading
 configuration.
 
-Measured live here, on the canonical command (`docker compose run --rm llmfisher …`, after
-`docker compose build` — the image bakes `scripts/`, it is not bind-mounted):
+Measured live here, on the canonical command (`docker compose run --rm llmfisher …`; with
+the scripts/ bind a code change needs no rebuild — see Docker considerations):
 
 ```
 Purging stale provider(s) not in sync_config.py: jev
@@ -615,6 +629,68 @@ Both flags can be combined: metadata filters first, then brute-force fills in an
 
 **This section is about image *input*.** A model that accepts a picture is a vision chat model and lives here; a model that *emits* one is a generator and lives in "Image-generation models" above. The two are one substring apart in a provider's listing, which is why `is_image_model()` reads `output_modalities` and never `input_modalities`, and why a generator is dropped before the multimodal probe could ever see it.
 
+## Harness-only models (`<provider>-harness` VM) and per-model context limits
+
+Two fixes for the same reported symptom — *"Keeps interrupting!"* — a chat call
+through a shared pool dying mid-stream. The two causes are different and so are
+the fixes; both are measured, neither is inferred from a listing.
+
+**Cause 1: a pool that contains a model the client can never call.** OpenRouter
+answers a plain API probe for `thinkingmachines/inkling:free` (and its
+`-small`) with **403 "…is only available on agentic harnesses. Try plugging it
+into a coding agent…"** (measured 2026-10-10). The model is free and real, but
+from a non-harness client every call fails, and inside a `failover` pool that
+failure looks like an interrupt: the request reaches the leg, the leg 403s, and
+the stream dies. So such an id gets its **own `<provider>-harness` VM**
+(`openrouter-harness`) and appears in **no shared pool** — not `free`, not the
+per-provider VM, not cross-provider families, not any benchmark pool, not the
+`multimodal` VM, and not in a client's model list.
+
+- **Detection is by response, never by a hardcoded id list** — the user's
+  explicit correction. `is_harness_reason()` reads the probe's own error
+  sentence; `is_harness_model()` takes the stamped `_probe_reason` first and
+  falls back to listing metadata (`description`/`name`/`id`) for a provider that
+  states harness-only in its own words. The no-probe flow (`free_suffix`
+  providers such as openrouter/kilo) therefore still sends **one** classification
+  probe per candidate: the listing states the *price*, nothing about the request
+  context the endpoint demands.
+- **The verdict lives only in the pool.** A config model entry carries no flag
+  GoModel would not choke on, so downstream builders re-derive the set with
+  `harness_targets(config)` — every `provider/model` name held by any
+  `<name>-harness` pool — and subtract it. That is how `build_cross_provider_vms`,
+  `benchmarks.build_target_map` and `build_multimodal_vm` stay honest, and the
+  same subtraction gates the two client-list builders in `agents.py`
+  (`collect_model_ids`, `build_gomodel_provider`). A harness refusal is **never
+  cached as a failure** — the model is not broken, the client class is.
+- **The `-harness` pool *name* stays in a client's list; its bare ids do not.**
+  Goose/Qoder are agentic harnesses, so the pool is exactly the route they can
+  use; typing `openrouter/thinkingmachines/inkling:free` directly is the 403 the
+  pool was built to route around. Measured after the fix: goose 95 models (was
+  97), qoder/minimax 118 (were 120), zero bare `inkling` ids in any client file,
+  `openrouter-harness` present in all.
+- **The `-harness` VM keeps the provider's models allowlisted.** The pool's
+  targets are `openrouter/<id>`, and allowlist mode checks the `model` field of
+  every chat body, so the declaration must survive even though no shared pool
+  may name the id. `kilo/thinkingmachines/inkling-small:free` **stays pooled**:
+  Kilo's refusal sentence is a *daily-limit* wording → the
+  free-but-quota-spent rule, not a harness. The wording decides, never the model.
+- `scripts/test_sync.py::TestHarnessOnlyModels` (7 tests) is the spec: the
+  reason-words signal, `harness_targets`, the cross-provider and benchmark
+  subtractions, a mocked end-to-end no-probe sync (harness VM created, `free`
+  clean, id still declared), the multimodal subtraction, and the client-list rule.
+
+**Cause 2: one blanket context limit for every provider.** The agent configs
+wrote `context_limit: 128000` (and MiniMax `limit.context`) for *every* model,
+but Groq's ceiling is **`max_tokens ≤ 16384`** — so any long turn on a pool
+containing a Groq leg (which `aa-coding` and `free` both do) was over the
+provider's cap. `build_custom_provider` (Goose) and `build_minimax_entry`
+(mcode) now take the limit **per model id**: a `groq/`-prefixed entry gets
+`context_limit: 16384` / `limit: {context: 16384, output: 4096}`, everything else
+keeps 128000. Verified on the live files: all 7 `groq/*` entries in Goose's
+`gomodel.json` and in `~/.minimax/config.yaml` carry 16384, and a request to
+`aa-coding` answered `PONG` through `groq/qwen/qwen3.8-27b`. Tests:
+`TestPerModelAgentLimits` + the updated `TestGooseProvider::test_shape`.
+
 ## Virtual model naming conventions
 
 - **`free`** — global VM aggregating all free chat models from all providers.
@@ -631,6 +707,8 @@ Both flags can be combined: metadata filters first, then brute-force fills in an
   `openrouter/free`, a built-in router alias rather than a VM, which answers **200**
   anyway. So an *unlisted* name is not a dead one; a name that used to be a VM and is
   in no current config is the actual symptom, and that is the stale-leg bug above.
+- **`<provider>-harness`** — a provider's harness-only models (see "Harness-only
+  models"). Strategy `failover`, and the only pool allowed to name them.
 - **Cross-provider VMs** — marked with `[cross-provider]` in description. Built by normalizing model IDs (strip provider prefix, `:free`/`-free` suffixes, keep alphanumeric). Models present in ≥2 providers get a cross-provider VM. **A normalized family name can collide with a VM another builder owns, so `AGGREGATE_VM_SOURCES` (`free`, `multimodal`, `openrouter-stealth`) plus the declared provider names are never family pools** — and the marker sweep cannot delete them, so a `--cross-only` run on a config the old builder already damaged does not vanish the pool. Measured 2026-10-04: `kilo-auto/free` and `openrouter/free` both normalize to `free`, so two providers made the family `free`, and it *took over* the aggregate VM — 68 free chat targets replaced by 3 router targets, `[cross-provider]` stamped on the description, every client pointed at `free` left with three models. `put_in_free_vm()` (the one writer of `free`) reclaims the description, so the damage heals on the next provider sync.
 - **Benchmark VMs** — e.g. `aa-intelligence`, `aa-coding`. Strategy: `failover`.
 - **Image pools** — every pool above has an `<name>-image` sibling holding that pool's providers' generators (`free-image`, `gemini-image`, `multimodal-image`, `aa-coding-image`, and the family pools `gemini-3-pro-image-image`). A generator may **only** be named in a pool whose name ends in `-image`; strategy is always `round_robin`, because the images endpoint has no failover. See "Image-generation models".
