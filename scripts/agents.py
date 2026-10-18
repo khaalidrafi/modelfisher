@@ -39,7 +39,8 @@ import yaml
 
 from providers import (is_client_excluded, is_image_model, is_client_only,
                        client_may_offer,
-                       is_systemone_model, IMAGE_SUFFIX)
+                       is_systemone_model, IMAGE_SUFFIX, harness_targets,
+                       HARNESS_SUFFIX)
 from sync_config import (AGENTS, DOTFILES_DIR, WRITE_ORIGINAL_DIRS,
                          HOST_VISIBLE_PREFIXES)
 from sync import load_config, rule, C
@@ -211,12 +212,18 @@ def build_gomodel_provider(config: dict,
     only produce a failing request. Image-generation models and every `-image`
     pool are skipped for the same reason: they live on /v1/images/generations.
 
+    Harness-only models (and the `-harness` pool holding them) are skipped for
+    the same reason: OpenRouter answers a plain chat call with 403 "…is only
+    available on agentic harnesses…", so naming one here is a list whose first
+    call fails. The verdict is read off that response and lives in the pool.
+
     The gate is `is_client_excluded`, not `is_vm_excluded`: a provider the user
     kept out of the aggregate pools (OpenCode Zen today) is still reachable
     through its own VM, and a client is exactly whom that VM is for.
     """
     go_providers = config.get("providers", {})
     oc_models = {}
+    harness = harness_targets(config)
 
     # Real models from providers
     for prov_name, prov in go_providers.items():
@@ -232,6 +239,8 @@ def build_gomodel_provider(config: dict,
                 continue
             # openrouter/free is a special router — already has provider prefix
             full_id = f"{prov_name}/{mid}" if not mid.startswith(f"{prov_name}/") else mid
+            if full_id in harness:
+                continue
             oc_models[full_id] = {
                 "id": full_id,
                 "name": full_id,
@@ -484,6 +493,10 @@ def collect_model_ids(config: dict,
     # Read at call time, so a test (or a per-run experiment) that swaps AGENTS
     # changes the answer without an import dance.
     names_only = bool((AGENTS.get(agent or "") or {}).get("model_names_only"))
+    # Harness-only ids are reachable through their own `-harness` VM, which
+    # stays in the list; the bare `provider/model` is not, because a chat call
+    # at it is the 403 the VM exists to route around.
+    harness = harness_targets(config)
 
     for prov_name, prov in config.get("providers", {}).items():
         if not isinstance(prov, dict) or is_client_excluded(prov_name):
@@ -497,6 +510,8 @@ def collect_model_ids(config: dict,
             if isinstance(m, dict) and is_image_model(m):
                 continue
             full = str(mid) if str(mid).startswith(f"{prov_name}/") else f"{prov_name}/{mid}"
+            if full in harness:
+                continue
             if full not in seen:
                 seen.add(full)
                 models.append(full)
@@ -527,6 +542,11 @@ def pick_default_model(models: List[str]) -> str:
 
 
 def build_custom_provider(models: List[str]) -> Dict[str, Any]:
+    def get_context_limit(m: str) -> int:
+        if m.startswith("groq/") or "groq/" in m:
+            return 16384
+        return GOOSE_DEFAULT_CONTEXT_LIMIT
+
     return {
         "name": GOOSE_PROVIDER_NAME,
         "engine": "openai",
@@ -534,7 +554,7 @@ def build_custom_provider(models: List[str]) -> Dict[str, Any]:
         "description": "GoModel gateway: discovered free models + ranked virtual models",
         "api_key_env": GOMODEL_KEY_ENV,
         "base_url": GOOSE_BASE_URL,
-        "models": [{"name": m, "context_limit": GOOSE_DEFAULT_CONTEXT_LIMIT}
+        "models": [{"name": m, "context_limit": get_context_limit(m)}
                    for m in models],
         "supports_streaming": True,
         "requires_auth": True,
@@ -866,6 +886,11 @@ def build_minimax_entry(models: List[str], key: str) -> Dict[str, Any]:
     inferred. Note `models` is a MAP keyed by id — mcode's picker looks ids up in
     it — while every other agent in this file writes a list.
     """
+    def get_limits(m: str) -> Dict[str, int]:
+        if m.startswith("groq/") or "groq/" in m:
+            return {"context": 16384, "output": 4096}
+        return {"context": MINIMAX_DEFAULT_CONTEXT, "output": MINIMAX_DEFAULT_OUTPUT}
+
     return {
         "name": GOOSE_DISPLAY_NAME,
         "npm": MINIMAX_NPM,
@@ -876,8 +901,7 @@ def build_minimax_entry(models: List[str], key: str) -> Dict[str, Any]:
                 "reasoning": "false",
                 "tool_call": "true",
                 "temperature": "true",
-                "limit": {"context": MINIMAX_DEFAULT_CONTEXT,
-                          "output": MINIMAX_DEFAULT_OUTPUT},
+                "limit": get_limits(m),
             }
             for m in models
         },

@@ -29,6 +29,7 @@ import requests
 
 from sync_config import BENCHMARKS, VM_BENCHMARK_RANKING, VM_RANKING_DEFAULT, VM_STRATEGY_DEFAULT, VM_FALLBACK_APPEND
 from providers import (is_image_model, is_vm_excluded, build_image_vms, load_cache,
+                       harness_targets,
                        CLIENT_TIER_SEGMENTS, IMAGE_SUFFIX)
 from sync import (load_config, save_config, ensure_virtual_models, normalize_model_id,
                   rule, C, reload_after_write, DEFAULT_CACHE)
@@ -91,6 +92,10 @@ def build_target_map(config: dict) -> Dict[str, str]:
     """
     target_map = {}
 
+    # A harness-only id answers a plain chat call with a refusal, so it may not
+    # be what a ranked chat pool fails over to — even though it stays declared.
+    harness = harness_targets(config)
+
     if "providers" in config:
         # No-probe providers (e.g. opencode) are excluded entirely: their
         # models only work inside their own client and must not appear in
@@ -108,6 +113,8 @@ def build_target_map(config: dict) -> Dict[str, str]:
                     continue
                 mid = m.get("id") if isinstance(m, dict) else m
                 if not mid:
+                    continue
+                if f"{prov_name}/{mid}" in harness:
                     continue
                 target_map[benchmark_match_key(str(mid))] = f"{prov_name}/{mid}"
 
@@ -713,22 +720,19 @@ def append_fallback_vms(config: dict, dry_run: bool = False) -> Dict[str, int]:
                 continue
             existing = [t.get("model") for t in vm["targets"]
                         if isinstance(t, dict) and t.get("model")]
-            extra = [m for m in donor_models if m not in existing]
-            if not extra:
+            if source in existing:
                 continue
             if dry_run:
-                print(f"  [DRY RUN] {name}: would append {len(extra)} "
-                      f"'{source}' model(s)")
-                results[name] = results.get(name, 0) + len(extra)
+                print(f"  [DRY RUN] {name}: would append fallback VM reference '{source}'")
+                results[name] = results.get(name, 0) + 1
                 continue
-            vm["targets"].extend({"model": m} for m in extra)
-            vm["description"] = (f"{vm.get('description', name)} + "
-                                 f"{len(extra)} from '{source}'")
-            results[name] = results.get(name, 0) + len(extra)
+            vm["targets"].append({"model": source})
+            vm["description"] = (f"{vm.get('description', name)} + fallback '{source}'")
+            results[name] = results.get(name, 0) + 1
 
     for name, n in results.items():
         if not dry_run:
-            print(f"  ✅ {name}: appended {n} fallback model(s)")
+            print(f"  ✅ {name}: appended fallback VM reference '{source}'")
     return results
 
 

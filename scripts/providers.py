@@ -748,7 +748,14 @@ def is_openrouter_stealth(model_id: str) -> bool:
 #        available on agentic harnesses. Try plugging it into a coding agent …"}}
 # Those models are free and work, but only from inside an agent client, so
 # they get their own VM (openrouter-harness) instead of the general pools.
+# The classification is always read off a response — the provider's own words,
+# never a hardcoded id list, because a listing states the *price* and nothing
+# about the request context the endpoint demands.
 HARNESS_KEYWORD = "harness"
+# The pool-name suffix, beside the keyword. Clients ask it the same way they ask
+# IMAGE_SUFFIX: a `-harness` pool holds only harness-gated models, so naming the
+# pool or its ids in a chat client's list is a first call that 403s.
+HARNESS_SUFFIX = "-harness"
 
 
 def is_harness_reason(reason: str) -> bool:
@@ -759,9 +766,10 @@ def is_harness_reason(reason: str) -> bool:
 def is_harness_model(model: Dict[str, Any]) -> bool:
     """Harness classification for a model dict (probe reason, then metadata).
 
-    The probe error message is authoritative. Listing metadata is a fallback
-    for providers that are never probed (no-probe flow), so a model that
-    spells out harness-only usage in its description still lands in the VM.
+    The probe error message is authoritative (recorded as `_probe_reason`).
+    Listing metadata is a fallback for providers that state it in their own
+    words, so a model that spells out harness-only usage in its description
+    still lands in the VM.
     """
     if is_harness_reason(model.get("_probe_reason", "")):
         return True
@@ -769,6 +777,24 @@ def is_harness_model(model: Dict[str, Any]) -> bool:
         if HARNESS_KEYWORD in str(model.get(field, "")).lower():
             return True
     return False
+
+
+def harness_targets(config: dict) -> Set[str]:
+    """Every `provider/model` name held by a `<name>-harness` pool.
+
+    The harness verdict comes from a response and lives only in the harness VM
+    (a config model entry carries no flag GoModel would not choke on). Pool
+    builders that read `providers.<name>.models` directly — cross-provider
+    families and benchmark matching — must subtract these names, or the
+    harness leg they were kept out of comes back through the side door.
+    """
+    out: Set[str] = set()
+    for vm in config.get("virtual_models", []) or []:
+        if isinstance(vm, dict) and str(vm.get("source", "")).endswith(HARNESS_SUFFIX):
+            for t in vm.get("targets", []) or []:
+                if isinstance(t, dict) and t.get("model"):
+                    out.add(str(t["model"]))
+    return out
 
 CLOUDFLARE_EXCLUDE = [
     "embedding", "bge", "e5", "gte", "plamo", "embeddinggemma",
@@ -923,6 +949,13 @@ USAGE_LIMIT_INDICATORS = (
     "daily usage limit", "daily limit", "daily free allocation",
     "reached your usage limit", "reached the usage limit", "usage limit reached",
     "usage limit exceeded", "quota exceeded", "out of quota", "quota exhausted",
+    # StepFun's own shape, measured 2026-10-10 in the gateway log: "request
+    # limited TPM reached, current: 278994335, limit: 250000000. Please top up
+    # at https://platform.stepfun.ai/top-up." A TPM cap is an allowance that
+    # ran out (a minute's worth of tokens), and the two words it names are not
+    # in any wording above — so before this, the free kilo/stepfun leg answered
+    # a spent minute as a plain 429, was retried, and then failed.
+    "request limited", "tpm reached",
     "free allocation",
 )
 
@@ -1784,10 +1817,16 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
         # Add harness VM if any
         if harness_set:
-            harness_vm = get_or_create_vm(vms, f"{name}-agent", f"{name} harness models")
+            harness_vm = get_or_create_vm(vms, f"{name}-harness", f"{name} harness models")
             harness_vm["description"] = f"{name} harness models"
             harness_vm["strategy"] = "failover"
             harness_vm["targets"] = [{"model": f"{name}/{mid}"} for (_, mid) in sorted(harness_set)]
+        else:
+            # An older run called this pool "<name>-agent"; drop the stale name
+            # so the harness leg is only ever reachable as "<name>-harness".
+            vms[:] = [vm for vm in vms
+                      if not (isinstance(vm, dict)
+                              and vm.get("source") == f"{name}-agent")]
 
         config["virtual_models"] = remove_vms_by_prefix(vms, f"{name}/")
         config["virtual_models"] = remove_vms_by_prefix(config["virtual_models"], f"{name}-free")
@@ -1861,12 +1900,32 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             for m in image_models:
                 print(f"    - {m['id']}")
 
-        # This branch never probes, so a harness-only model can only be seen in
-        # the listing metadata (see is_harness_model). OpenRouter hides the
-        # restriction behind a probe error, so its listings yield nothing here;
-        # probed providers get the authoritative classification instead.
+        # Detect harness-only models *by response*: a listing states the price,
+        # never the request context, so one lightweight probe per candidate
+        # asks the provider itself. A free-model probe costs nothing, and a
+        # reply whose error names a harness ("… is only available on agentic
+        # harnesses", measured 2026-10-10 on openrouter inkling/inkling-small)
+        # is the provider's own sentence for "works only inside an agent
+        # client". Nothing is dropped over any other probe answer — the
+        # listing still decides freeness (no-probe semantics unchanged); only
+        # the harness wording re-routes an id to the "<name>-harness" VM.
         harness_ids: Set[str] = {m["id"] for m in working_models
                                  if is_harness_model(m)}
+        for m in working_models:
+            if m["id"] in harness_ids:
+                continue
+            try:
+                result = probe_model(name, gomodel_type, probe_url, api_key,
+                                     m["id"], timeout=args.timeout,
+                                     max_retries=0, retry_sleep=0)
+            except Exception:
+                continue  # a transport hiccup costs a classification, not a model
+            if not result.is_free and is_harness_reason(result.reason):
+                harness_ids.add(m["id"])
+                m["_probe_reason"] = str(result.reason)
+        if harness_ids:
+            print(f"  🪲 {len(harness_ids)} harness-only model(s) — free, but the "
+                  f"endpoint refuses a plain API call; pooled in {name}-harness only")
 
         # Multimodal detection from listing metadata (no probing).
         multimodal_models = [(name, m["id"]) for m in working_models
@@ -1899,7 +1958,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
         # Harness-only models are free and callable, but only from inside an
         # agent client, so they are kept out of the shared pools and get their
-        # own "<provider>-agent" VM (mirrors the hardcoded-model branch above).
+        # own "<provider>-harness" VM (mirrors the hardcoded-model branch above).
         regular_models = [m for m in working_models if m["id"] not in harness_ids]
         harness_models = [m for m in working_models if m["id"] in harness_ids]
         # Stealth (cloaked experiment) models get their own discovery VM.
@@ -1922,10 +1981,18 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             stealth_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in stealth_models]
             stealth_vm["strategy"] = "round_robin"
         if harness_models and not is_client_only(name):
-            harness_vm = get_or_create_vm(vms, f"{name}-agent", f"{name} harness models")
+            harness_vm = get_or_create_vm(vms, f"{name}-harness", f"{name} harness models")
             harness_vm["description"] = f"{name} harness models"
             harness_vm["strategy"] = "failover"
             harness_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in harness_models]
+        else:
+            # Drop the older "<name>-agent" name and, for the no-harness case,
+            # an "<name>-harness" whose models stopped being classified (the
+            # listing changed or the id left HARNESS_ONLY_MODEL_IDS).
+            vms[:] = [vm for vm in vms
+                      if not (isinstance(vm, dict)
+                              and vm.get("source") in {f"{name}-agent",
+                                                       f"{name}-harness"})]
 
         # Prune this provider's stale per-run VMs (e.g. a legacy "<name>-free").
         # remove_vms_by_prefix returns a NEW list and vms is a local name, so it
@@ -1948,7 +2015,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             # Client-only: drop any VM this provider had before the name was
             # declared client-only — the live config.yaml carried an `opencode` VM
             # whose targets no route could serve.
-            owned = {name, f"{name}-agent"}
+            owned = {name, f"{name}-agent", f"{name}-harness"}
             vms[:] = [vm for vm in vms
                       if not (isinstance(vm, dict) and vm.get("source") in owned)]
             free_vm = get_or_create_vm(config["virtual_models"], "free",
@@ -2040,6 +2107,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
 
     # 4. Probe
     working_models: List[Dict] = []
+    harness_models: List[Dict] = []       # free, but the endpoint demands an agent client
     quota_spent = 0                      # free models held back by a spent period quota
     brute_mm: List[Tuple[str, str]] = []   # brute-force-confirmed (only with --probe-multimodal-all)
     cache_dirty = False
@@ -2092,6 +2160,7 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
             print(f"  {status_str} {mid}")
         else:
             print(f"  ❌ HTTP {result.http_code}")
+            msg = ""
             if result.reason:
                 try:
                     err_data = json.loads(result.reason)
@@ -2099,7 +2168,16 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
                 except Exception:
                     msg = result.reason
                 print(f"     {msg}")
-            if result.http_code == 0:
+            if is_harness_reason(msg) or is_harness_reason(result.reason):
+                # The provider's own words say the model works only inside an
+                # agent client — that is a *routing context*, not a failure.
+                # Never cached as one: a permanent-failure cache entry would
+                # hide the model from the harness VM on every later run.
+                m["_probe_reason"] = str(result.reason)
+                harness_models.append(m)
+                print(f"     → harness-only: free, but refuses a plain API "
+                      f"call; pooled in {name}-harness only")
+            elif result.http_code == 0:
                 # Connection error — cache for the bulk retry pass, not ignored
                 cache_failure(cache, name, mid, 0, str(result.reason), model=m)
                 cache_dirty = True
@@ -2148,8 +2226,9 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
     # Don't write provider entries that found nothing usable.
     # But purge any stale entry/VM targets left from a previous run so the
     # gateway never serves models that no longer respond. An image model counts
-    # as usable even though it was never probed.
-    if not working_models and not image_models:
+    # as usable even though it was never probed, and so does a harness-only
+    # model: the gateway reaches it fine, only a plain API client is refused.
+    if not working_models and not image_models and not harness_models:
         providers = ensure_providers(config)
         if name in providers:
             del providers[name]
@@ -2167,7 +2246,8 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
     # GoModel's allowlist checks the `model` field of an image request too, so a
     # generator it was never told about cannot be drawn. Virtual models get the
     # chat half only — see build_image_vms for the `-image` pools.
-    provider_models = list(working_models) + list(image_models)
+    provider_models = (list(working_models) + list(image_models)
+                       + list(harness_models))
 
     # Inject OpenRouter free router (only in provider config, not in VMs)
     if name == "openrouter":
@@ -2227,6 +2307,21 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
         for vm in vms:
             if isinstance(vm, dict) and vm.get("source") == "free":
                 update_provider_targets_in_vm(vm, f"{name}/", [])
+
+    # Harness-only models answer 401/403 to a plain API probe ("only available
+    # on agentic harnesses") but work inside an agent client. They stay out of
+    # every shared pool — a failover chain routed through them would burn a leg
+    # on a guaranteed refusal — and get their own "<name>-harness" VM.
+    if harness_models:
+        harness_vm = get_or_create_vm(vms, f"{name}-harness", f"{name} harness models")
+        harness_vm["description"] = f"{name} harness models"
+        harness_vm["strategy"] = "failover"
+        harness_vm["targets"] = [{"model": f"{name}/{m['id']}"} for m in harness_models]
+    else:
+        vms[:] = [vm for vm in vms
+                  if not (isinstance(vm, dict)
+                          and vm.get("source") in {f"{name}-agent",
+                                                   f"{name}-harness"})]
 
     # Clean up per-model VMs (e.g. "openrouter/<model>" legacy entries)
     config["virtual_models"] = remove_vms_by_prefix(vms, f"{name}/")
@@ -2368,6 +2463,9 @@ def build_cross_provider_vms(config: dict) -> int:
     # Provider names are reserved too: `<name>` is every provider's own VM, built
     # per-provider.
     reserved = set(providers) | AGGREGATE_VM_SOURCES
+    # Harness-only ids stay declared (the harness VM needs them allowlisted), but
+    # a family pool may not name them: a plain chat call to one always fails.
+    harness = harness_targets(config)
     targets_by_norm: Dict[str, List[Dict]] = defaultdict(list)
     for prov_name, prov_data in providers.items():
         if not isinstance(prov_data, dict):
@@ -2377,6 +2475,8 @@ def build_cross_provider_vms(config: dict) -> int:
         for m in prov_data.get("models", []):
             mid = m.get("id") if isinstance(m, dict) else m
             if not mid:
+                continue
+            if f"{prov_name}/{mid}" in harness:
                 continue
             if isinstance(m, dict) and is_image_model(m):
                 # A generator belongs to `<family>-image`, built by
@@ -2510,6 +2610,12 @@ def build_multimodal_vm(config: dict, multimodal_models: List[Tuple[str, str]]) 
     # that vms and config["virtual_models"] both point to)
     vms[:] = [vm for vm in vms
               if not (isinstance(vm, dict) and vm.get("source") == "multimodal")]
+    # A harness-only model accepts images AND refuses a plain API call — the
+    # multimodal pool is a chat pool, so the same subtraction the other pool
+    # builders make applies here too.
+    harness = harness_targets(config)
+    multimodal_models = [pair for pair in multimodal_models
+                         if f"{pair[0]}/{pair[1]}" not in harness]
     if not multimodal_models:
         return 0
     # Build targets list from multimodal_models

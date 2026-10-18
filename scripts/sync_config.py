@@ -129,20 +129,31 @@ PROVIDERS = {
         "base_url": "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
     },
 
-    # OpenCode Zen. Its `-free` ids are free *inside OpenCode* and reachable
-    # via GoModel's gateway as an isolated per-provider VM (excluded from
-    # aggregate pools via aggregate_vm_excluded: True).
+    # OpenCode Zen. Its `-free` ids are free *inside OpenCode* and free nowhere
+    # else, so they are declared client_only: no gateway VM, no pool target and
+    # no entry in any client's gateway block. The only route that serves them
+    # is OpenCode's own `provider.opencode`, which `build_zen_provider()` in
+    # agents.py writes — ids only, because each Zen model has its own endpoint
+    # and AI SDK package and the client already knows that table.
     # Key: opencode.ai/auth -> Create API key -> OPENCODE_API_KEY.
     "opencode": {
         "base_url": "https://opencode.ai/zen/v1",
         "free_suffix": "-free",
         "api_key_env": "OPENCODE_API_KEY",
         "aggregate_vm_excluded": True,
-        # These ids reach the gateway, but Zen confines its free tier to its own
-        # client — measured: 6 of 7 caught ids answer 403 "OpenCode's free tier can
-        # only be used from within OpenCode". So only OpenCode's config may name
-        # them; Goose and Qoder got 9 such entries each, all failing on first call.
-        # The name must match an AGENTS key.
+        # The measured reason, and the flag that answers it: 6 of the 7 caught ids
+        # answer 403 "OpenCode's free tier can only be used from within OpenCode"
+        # when reached through the gateway, because Zen's free tier is session-bound
+        # (OpenCode's `/connect` keeps the key in
+        # ~/.local/share/opencode/auth.json). So the earlier gateway-routed shape
+        # was a list whose first call failed — in goose and qoder as 9 entries
+        # each, and in OpenCode's own config as nine more. `client_only` is the
+        # strongest of the four confinements: it implies aggregate_vm_excluded
+        # above AND is_client_excluded, so neither half can drift.
+        "client_only": True,
+        # Kept beside it because it asks a different question and decides for the
+        # providers that keep their VM — which client may name a gateway-reachable
+        # provider. The name must match an AGENTS key.
         "client_agents": ["opencode"],
     },
 
