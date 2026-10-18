@@ -15,6 +15,12 @@ services:
     volumes:
       - ./config:/app/config
       - ./probe_cache.json:/app/probe_cache.json
+      # The code, live: without this bind the image bakes scripts/ at build
+      # time, so every `compose run` executes whatever COPY captured — an edit
+      # to providers.py is invisible until a rebuild. That is exactly how the
+      # client-only VM prune looked "broken": the container kept re-writing the
+      # block with the pre-fix code.
+      - ./scripts:/app/scripts
       # Mount the host dotfiles dir so agent configs written to $DOTFILES
       # inside the container land on the host (opencode/goose run on host).
       - ${DOTFILES:-.}:/dotfiles:cached
@@ -40,18 +46,63 @@ services:
     environment:
       - SQLITE_PATH=/app/data/gomodel.db
       - CONFIGURED_PROVIDER_MODELS_MODE=allowlist
-      # Failover: try each model once, move on after 10 attempts
-      - FAILOVER_RETRY_ON_STATUSES=4xx,5xx
 
-      # Retries: 1 attempt, 5s backoff, no circuit breaker (failover handles it)
+      # Failover: cap the sweep at 5 legs so a request over a 68-target pool
+      # does not spend the whole client's patience; 4xx/5xx moves to next leg.
+      - FAILOVER_RETRY_ON_STATUSES=4xx,5xx
+      - FAILOVER_MAX_ATTEMPTS=5
+
+      # Retries: 1 attempt, 3s backoff, circuit breaker per model
       - RETRY_MAX_RETRIES=1
-      - RETRY_INITIAL_BACKOFF=5s
+      - RETRY_INITIAL_BACKOFF=3s
       - CIRCUIT_BREAKER_SCOPE=model
 
-      # - LOG_LEVEL=debug
+      # A provider leg that sends no headers in 30s is cut and failover moves
+      # on, instead of waiting out the 600s default on a hung free tier.
+      - HTTP_RESPONSE_HEADER_TIMEOUT=30
+
+      # The model catalogue is maintained by llmfisher (write + `--reload`),
+      # so the gateway's own refresh is redundant polling on this machine:
+      # full refresh every 6h, failed-provider recheck every 5min.
+      - CACHE_REFRESH_INTERVAL=21600
+      - PROVIDER_RECHECK_INTERVAL=300
+
+      # Keep at the default "info" — debug logging is real CPU and I/O here.
+      - LOG_LEVEL=info
       - PROVIDER_PROMPT_CACHE_PLANNER_ENABLED=false
+      - GOMODEL_DEMO_MODE=false
+
+      # CAREFUL EDITING THIS BLOCK: these values are typed per the GoModel
+      # source (config/*.go), and a wrong shape is a crash loop, not a warning.
+      # Measured 2026-10-18: CACHE_REFRESH_INTERVAL="60s" killed startup with
+      #   invalid value for RefreshInterval (CACHE_REFRESH_INTERVAL):
+      #   "60s" is not a valid integer
+      # because RefreshInterval/RecheckInterval/HTTP_TIMEOUT/*_BUFFER_SIZE are
+      # plain int SECONDS; only RETRY_*/CIRCUIT_BREAKER_* durations and
+      # HTTP_STREAM_IDLE_TIMEOUT accept Go duration strings ("3s", "2m").
+      # HTTP_MAX_IDLE_CONNS and HTTP_MAX_CONNS_PER_HOST do not exist at all.
     env_file:
       - .env
+
+  # Optional: reach the gateway from outside the home network through a
+  # Cloudflare Tunnel (outbound-only — no port forwarding, no host ports).
+  # The token is dev-only: it lives in .env as CF_TUNNEL_TOKEN and must never
+  # be written into this file. No `profile` is used, so `compose up -d` still
+  # starts it; without a token cloudflared exits with a named error and the
+  # other services are untouched.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
+    # The dashboard's origin service is http://localhost:8080, and a bridge
+    # container's localhost is itself (measured: dial [::1]:8080 refused).
+    # Host networking makes localhost:8080 the host-published gateway
+    # (gomodel's "8080:8080"), which is the shape Cloudflare's own Docker
+    # docs assume. Trade-off: this container leaves the compose network, so
+    # it reaches gomodel only through the published port, never by name.
+    network_mode: host
+    depends_on:
+      - gomodel
+    restart: unless-stopped
 
 volumes:
   gomodel_data:
