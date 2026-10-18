@@ -950,8 +950,12 @@ class TestResolveProvider:
         assert result["write_url"] is False
 
     def test_custom_type(self):
-        cfg = {"type": "ollama", "base_url": "https://ollama.com/v1"}
-        result = resolve_provider("ollama-cloud", cfg, {})
+        # A synthetic self-hosted ollama server: this fixture proves the
+        # "type" key passthrough only. The real registry entry is
+        # "ollama-cloud", which is deliberately declared "openai" — see
+        # test_campaign.py::test_ollama_cloud_is_declared_openai_not_ollama.
+        cfg = {"type": "ollama", "base_url": "http://localhost:11434/v1"}
+        result = resolve_provider("ollama-selfhost", cfg, {})
         assert result["gomodel_type"] == "ollama"
         assert result["is_builtin"] is True
         assert result["write_url"] is True

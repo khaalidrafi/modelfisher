@@ -81,8 +81,25 @@ PROVIDERS = {
     # declare OLLAMA_API_KEY, a variable nobody sets, and the cost was invisible:
     # the sync printed "OLLAMA_API_KEY not set, skipping", wrote no entry, and the
     # stale-entry purge then dropped ollama-cloud from config.yaml for good.
+    #
+    # "type": "openai", NOT "ollama" — and the reason is a cost the gateway pays
+    # on our behalf. Declared as an ollama-type provider, GoModel's registry init
+    # probes ollama's NATIVE /api/show once per model, sequentially, under one
+    # hardcoded 30 s deadline (deployed commit 0866628: ollama.go:206 ListModels
+    # loops `for i := range resp.Data` at :211; registry_init.go:687 and :728 each
+    # set context.WithTimeout(ctx, 30*time.Second)). On this account that produced
+    # the deadline-storm WARN bursts in the gateway log at both 09:30:13Z and
+    # 09:30:45Z, and every reload re-pays it. Declared as "openai" the gateway
+    # only lists /v1/models and forwards
+    # /v1/chat/completions — the same two calls llmfisher itself already makes
+    # against this base_url, so nothing we lose is something we were using.
+    # The listing/probe path here in llmfisher is identical for the two types
+    # (fetch_models special-cases only "gemini"), so this field changes ONLY the
+    # type string written to config.yaml. Proven shape on this very gateway:
+    # "cloudflare" below declares no "type", so it resolves to "openai" and is
+    # written as `type: openai` with its own base_url.
     "ollama-cloud": {
-        "type": "ollama",
+        "type": "openai",
         "base_url": "https://ollama.com/v1",
     },
 

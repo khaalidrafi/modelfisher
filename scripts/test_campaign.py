@@ -370,7 +370,22 @@ def test_ollama_cloud_asks_for_the_key_env_the_convention_gives():
         "let the {NAME_UPPER}_API_KEY convention name this one"
     resolved = resolve_provider("ollama-cloud", entry, {})
     assert resolved["key_env"] == "OLLAMA_CLOUD_API_KEY"
-    assert resolved["gomodel_type"] == "ollama"
+    assert resolved["gomodel_type"] == "openai"
+
+
+def test_ollama_cloud_is_declared_openai_not_ollama():
+    """`type: ollama` makes GoModel enrich the provider with its NATIVE
+    /api/show, once per model, sequentially, inside one hardcoded 30 s
+    deadline (deployed commit 0866628: ollama.go:206/:211 +
+    registry_init.go:687/:728). Measured on this account: two bursts of
+    `context deadline exceeded` WARN lines in the gateway log at
+    09:30:13Z and 09:30:45Z, re-paid on every reload. `type: openai` costs
+    the gateway one /v1/models list and one /v1/chat/completions forward —
+    which is all llmfisher ever used from this provider anyway (our own
+    fetch_models/probe path is identical for the two types). So this is a
+    cost decision pinned as data, not a label preference."""
+    assert PROVIDERS["ollama-cloud"]["type"] == "openai"
+    assert PROVIDERS["ollama-cloud"]["base_url"] == "https://ollama.com/v1"
 
 
 def test_gmi_image_resolves_only_while_the_campaign_runs(monkeypatch):

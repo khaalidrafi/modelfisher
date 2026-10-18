@@ -99,7 +99,23 @@ All flags from the table below work with any of the above forms.
 1. **`"builtin"` dict** → GoModel built-in providers. Maps `name → API URL`. URLs are used ONLY for probing; NEVER written to config.yaml (GoModel knows them). Auth resolved via `BUILTIN_AUTH` in providers.py.
    Currently: `gemini`, `groq`, `openrouter`, `zai`.
 
-2. **Entry with `"type"` key** → custom-named built-in. e.g. `"ollama-cloud": {"type": "ollama", "base_url": ...}`. `base_url` IS written to config.yaml.
+2. **Entry with `"type"` key** → custom-named built-in. e.g. `"ollama-cloud": {"type": "openai", "base_url": ...}`. `base_url` IS written to config.yaml.
+   **The `type` you declare is a cost the gateway pays, so check it against the gateway log.**
+   Declared as `"ollama"`, GoModel enriches the provider with ollama's *native* `/api/show` once
+   per model, **sequentially**, inside one **hardcoded 30 s** deadline (`ollama.go:206`/`:211` and
+   `registry_init.go:687`/`:728` at the deployed commit `0866628`), and errors are neither cached
+   nor surfaced. Measured on this account: the 09:30Z boot emitted bursts of
+   `context deadline exceeded` WARN lines (five inside ~1 ms — the signature of a shared ctx that
+   had already expired) and the registry init ran the full 30 s, twice. Re-declared as
+   `"openai"` the same gateway registers `name=ollama-cloud type=openai` and logs
+   `model registry initialized providers=12 failed_providers=0` **165 ms** after `providers
+   resolved`, with **zero** `/api/show` or deadline lines — and the models still work: `/v1/models`
+   lists all 7 `ollama-cloud/*` ids and a chat call answers `PONG` in 1.13 s (`finish_reason:
+   stop`). llmfisher's own listing/probe path is **identical** for the two types
+   (`fetch_models` special-cases only `gemini`), so the field changes nothing but the type string
+   in `config.yaml` — which is exactly why it is pinned by a test
+   (`test_campaign.py::test_ollama_cloud_is_declared_openai_not_ollama`) rather than left as a
+   label preference.
 
 3. **Entry with `"models"` key** → hardcoded models, NO API calls. Each model is written as `{id, description}` plus its `metadata` block verbatim (GoModel's config metadata layer — `metadata.modes` is what advertises a model on `/v1/models` as `image_generation` instead of `chat`). Used by `gmi-image` below, and by zai (`ZAI_HARDCODED_MODELS` in providers.py).
 

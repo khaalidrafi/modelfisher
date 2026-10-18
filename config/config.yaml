@@ -1,6 +1,6 @@
 # GoModel config.yaml
-# Last auto-updated (sync.py): 2026-10-18T09:30:39.667253
-# Providers synced: jev
+# Last auto-updated (sync.py): 2026-10-18T17:05:39.986567
+# Providers synced: ollama-cloud
 # Cross-provider virtual models: 19
 # Image-generation pools: 0 model(s)
 # Auto-managed by sync.py
@@ -286,7 +286,7 @@ providers:
         - image_generation
     base_url: https://api.b.ai/v1
   ollama-cloud:
-    type: ollama
+    type: openai
     api_key: ${OLLAMA_CLOUD_API_KEY}
     models:
     - id: beam
@@ -476,13 +476,6 @@ virtual_models:
   - model: kilo/poolside/laguna-xs-2.1:free
   - model: kilo/reflection/beam-free
   - model: kilo/xingchen-agi/xing4.0-29b-a4b:free
-  - model: ollama-cloud/beam
-  - model: ollama-cloud/gemma4:31b
-  - model: ollama-cloud/gpt-oss:120b
-  - model: ollama-cloud/gpt-oss:20b
-  - model: ollama-cloud/nemotron-3-nano:30b
-  - model: ollama-cloud/nemotron-3-super
-  - model: ollama-cloud/nemotron-3-ultra
   - model: openrouter/dots-studio/dots-3-note-preview:free
   - model: openrouter/google/gemma-4-26b-a4b-it:free
   - model: openrouter/google/gemma-4-31b-it:free
@@ -495,6 +488,13 @@ virtual_models:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
+  - model: ollama-cloud/beam
+  - model: ollama-cloud/gemma4:31b
+  - model: ollama-cloud/gpt-oss:120b
+  - model: ollama-cloud/gpt-oss:20b
+  - model: ollama-cloud/nemotron-3-nano:30b
+  - model: ollama-cloud/nemotron-3-super
+  - model: ollama-cloud/nemotron-3-ultra
 - source: cloudflare
   description: All working cloudflare models
   strategy: failover
