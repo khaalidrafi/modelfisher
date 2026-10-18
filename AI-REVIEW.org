@@ -6,7 +6,92 @@ Working notes on the changes the agent made in the sessions around 2026-10-04.
 Each entry says what to look at, which commit holds it, and what the agent could
 not decide on your behalf. Read the heading first; the body is the evidence.
 
+* NEXT Decide what a run that skips a ranking source should do about the pools        :benchmarks:config:
+<2026-10-19 Mon>
+
+*What happened.* =a10a220= re-commits =config/config.yaml= because the previous
+committed state was damaged, not because the data changed. A host-side discovery
+run had printed
+
+#+BEGIN_QUOTE
+  ⚠️  aa: AA_API_KEY not set, skipping.
+#+END_QUOTE
+
+and continued. =.env= is injected by *compose* (=env_file=), so a plain =uv run= in
+a shell has none of the keys — and =apply_vm_rankings()= leaves a VM alone when its
+ranking "was not computed this run", which is the right rule for a scoped run and
+the wrong one for a keyless one: the VM keeps the =round_robin= its builder wrote at
+creation. Measured: *19 of 37 pools* came back =round_robin=, and all 19 were
+=[cross-provider]= family pools — step 3 rebuilds those every run, while a
+per-provider VM is rewritten only when its provider is synced, so it kept the
+=failover= an earlier ranked run gave it.
+
+*Why this needs you, not just a test.* Nothing failed. =free= held exactly its 93
+targets, =git diff --stat= read as 48 in / 48 out, and the gateway reloaded the
+de-ranked file. The pool still answers — a ranked =failover= pool tries the
+best-scoring leg first, an unranked =round_robin= one walks them in insert order, so
+what was lost is exactly "the good model gets the call first". So, three options,
+and the agent cannot pick for you:
+
+1. *Warn and continue* (current, plus a louder line): the sync already prints the
+   skip; it could add "19 pools left unranked — their strategy is what a builder
+   wrote, not what a benchmark chose". Cheapest, still ignorable in a long log.
+2. *Refuse to write* a config that is unranked relative to the file on disk — the
+   strict reading, and the one that would have stopped the damage. Risk: it turns a
+   third-party outage (AA down) into a sync that writes nothing.
+3. *Re-rank from the cache*: =probe_cache.json= holds the last fetched rows, so a
+   keyless run could order from them and print that the ranking is stale. Most code
+   of the three, and it makes "which run's numbers is my config ordered by?" a
+   question with an answer.
+
+*How to check the current state yourself* (this is the check that sees the damage,
+because it looks at strategy rather than membership):
+
+#+BEGIN_SRC sh
+  rg -c 'strategy: (failover|round_robin)' config/config.yaml
+#+END_SRC
+
+Today =37 failover / 0 round_robin=. The =-image= pools are the only pool kind
+supposed to be =round_robin= (the images endpoint documents no failover), and there
+are 0 of those on this account right now, so any non-zero =round_robin= count means
+either a ranked run was skipped or an =-image= pool appeared.
+
+*What is fine and should not be re-litigated.* The repair was the canonical
+*unscoped* container run. It was deliberately not a scoped one: =--providers= with
+a subset is still open task =#56= (it narrows the global pools), and an unscoped run
+is cheap anyway because resume state means almost nothing is re-probed while the
+benchmark step does not depend on the provider fetches at all.
+
+* TODO Your OpenCode Zen key is dead — signing in again will not bring it back       :providers:key:
+<2026-10-19 Mon>
+
+=opencode= caught nothing in this session's sync and for once the reason was the
+provider's own sentence rather than a status code (=e6ea5e0= made the no-probe path
+print it). Measured against =https://opencode.ai/zen/v1/models= with the key that is
+*present* in =.env= (67 chars, verified inside the container):
+
+#+BEGIN_QUOTE
+  401 {"error":{"code":"api_key_expired","message":"This API key has expired.
+  Create a new API key in OpenCode Console and replace it in your client or secret
+  store. Signing in again will not renew this key."}}
+#+END_QUOTE
+
+Two things follow, and only the first is yours to do:
+
+- *Action*: mint a key at =opencode.ai/auth= and replace =OPENCODE_API_KEY= in
+  =.env=. Until then the =opencode= block in =config.yaml= holds nothing and the
+  8 Zen ids =agents.py= writes into OpenCode's own config are the only ones that
+  ever were, which is why the sync's =⚠️ opencode tested=0 working=0= line is
+  expected, not a regression.
+- *Not a bug*: with a fresh key, Zen's =-free= tier still answers =403= through the
+  gateway on 6 of its 7 caught ids ("OpenCode's free tier can only be used from
+  within OpenCode") — measured 2026-10-04 and recorded in AGENTS.md. =space-bunny-free=
+  is the one id the gateway route serves. So do not re-open =#39= / =#41= (the
+  =client_only= vs =aggregate_vm_excluded= decision) on the strength of a 403: that
+  question was already answered by the response, not by a guess.
+
 * NEXT Review the Jev route list, and the one resolver that says where the gateway is   :jev:gateway:
+
 <2026-10-19 Mon>
 
 *What changed.* Two halves in one commit (=000d717= — read =git show 000d717 --stat=
