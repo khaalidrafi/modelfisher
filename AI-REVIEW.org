@@ -6,6 +6,69 @@ Working notes on the changes the agent made in the sessions around 2026-10-04.
 Each entry says what to look at, which commit holds it, and what the agent could
 not decide on your behalf. Read the heading first; the body is the evidence.
 
+* NEXT Review the Jev route list, and the one resolver that says where the gateway is   :jev:gateway:
+<2026-10-19 Mon>
+
+*What changed.* Two halves in one commit (=000d717= — read =git show 000d717 --stat=
+first, the diff is large but each half is small):
+
+1. =TYPESAFE["routes"]= in =scripts/sync_config.py= is now an *ordered* fallback list
+   of ={{label, base_url, api_key_env, model}}= triples. A route inherits what it
+   does not name; no =routes= key means the block's own triple is the only route, so
+   an older registry still works. =discovery.system_one()= tries them in order, and
+   each attempt builds its request from *that* route's key and name — never the
+   failed route's.
+2. =sync.gateway_root()= is the single answer to "where is the gateway". The four
+   domains had each written their own =DEFAULT_*_GATEWAY= constant; those are gone,
+   and =test_the_gateway_root_is_resolved_in_one_place= asserts they stay gone.
+
+*Review this first, because it is where a wrong guess would hide.* Host, key env
+and name *shape* are coupled, and a mismatch answers 400/404 in a way that reads
+like a bad credential:
+
+| route       | base_url                   | key env             | model name       |
+|-------------+----------------------------+---------------------+------------------|
+| gateway     | =http://localhost:8080=    | =GOMODEL_MASTER_KEY= | =jev/jev-1.13.0=  |
+| typesafe    | =https://api.typesafe.ai=  | =TYPESAFE_API_KEY=   | =jev-1.13.0=      |
+| openrouter  | =https://openrouter.ai/api/v1= | =OPENROUTER_API_KEY= | =typesafe/jev-1.13= |
+
+All three were measured answering one noul question on 2026-10-18 (312 input
+tokens each). =api.typesafe.ai= refuses both =jev-1.13= and =typesafe/jev-1.13=.
+
+*The two decisions the agent could not make for you.*
+
+- *Should the OpenRouter route be in the list at all?* It answers, but it *bills*
+  and its cost lands outside the gateway's audit trail, so a judgment you cannot
+  see the price of in the dashboard. It sits last for that reason; delete the
+  entry if you would rather not have it as a safety net. AGENTS.md previously
+  claimed this account had no OpenRouter key at all — today's measurement says
+  otherwise, and the doc now carries the measurement.
+- *Is =http://localhost:8080= the right thing to keep in the registry?* The
+  resolver rewrites a loopback host to =gomodel= only inside a container, so the
+  file stays readable on the host and works in both. If you would rather the
+  container value be written literally, say so and the swap can be dropped — it
+  is a convenience, not a requirement.
+
+*What to test, in this order.*
+
+#+BEGIN_SRC sh
+uv run python -m pytest scripts/ -q                 # 741 passed host-side
+uv run llmfisher sync --list-typesafe               # walks every route, prints which host answered
+docker compose run --rm --entrypoint python llmfisher -c \
+  "import sys; sys.path.insert(0,'/app/scripts'); import sync; print(sync.in_container(), sync.gateway_root())"
+#+END_SRC
+
+The last line should print =True http://gomodel:8080=, and with no =--gateway=
+flag typed. The suite cannot run inside the image (no =pytest= there), so the
+container claims were taken by importing the modules directly — that is why the
+command above, not a test, is the container proof.
+
+*One fix that changed a pinned expectation.* A route root ending in =/v1= used to
+produce =/v1/v1/systemone=, and *two tests asserted the doubled path* — i.e. they
+had pinned a latent bug that would 404 on any provider-shaped =base_url=.
+=_route_url()= now strips one trailing version root. If you remember why those two
+expectations were written that way, re-check before trusting the correction.
+
 * NEXT Decide what a generator the gateway cannot serve is worth                  :images:
 <2026-10-09 Fri>
 
