@@ -6,6 +6,68 @@ Working notes on the changes the agent made in the sessions around 2026-10-04.
 Each entry says what to look at, which commit holds it, and what the agent could
 not decide on your behalf. Read the heading first; the body is the evidence.
 
+* NEXT OpenCode v2: per-model limits decide max_completion_tokens     :agents:opencode:
+<2026-10-20 Tue>
+
+*What happened.* OpenCode 2.0.27 rejected every call to
+=gomodel/groq/qwen/qwen3.8-27b= with Groq's own sentence:
+
+#+BEGIN_QUOTE
+=max_completion_tokens= must be less than or equal to =16384=, the maximum
+value for =max_completion_tokens= is less than the =context_window= for this
+model
+#+END_QUOTE
+
+The cause was ours, not Groq's: v2 derives =max_completion_tokens= from
+=models.<id>.limit.output=, and the block =agents.py= generated declared no
+=limit= at all. The block also still had the v1 shape, which v2 half-accepts
+and then fails on. Four facts were read off
+[[https://opencode.ai/config.json][the published schema]] and
+[[https://opencode.ai/docs/providers/][the provider docs]], then measured:
+
+  - =npm: "@ai-sdk/openai-compatible"= is required; without it v2 fails with
+    =UnsupportedPackageError= before sending anything.
+  - A provider-level =id= or =api= is legacy: v2 logs "omitted unsupported
+    legacy setting" and then dies in =LLM.compile= with =TypeError: Invalid URL=.
+  - =options.apiKey= is *not* expanded. ={env:GOMODEL_MASTER_KEY}= was sent
+    literally and the gateway answered "invalid master key". The credential now
+    comes from =env: ["GOMODEL_MASTER_KEY"]=.
+  - =models.<id>.limit = {context, output}= is required by the schema, and it
+    is the field the error above came from.
+
+*What to review* is one predicate, =opencode_model_limits()= in =agents.py=: a
+=groq= entry or the bare =groq= pool (which routes only Groq legs) gets
+={context: 16384, output: 4096}=; everything else, including heterogeneous pools
+like =aa-coding=, gets ={context: 128000, output: 4096}=. 4096 is the measured
+minimum every leg of this gateway accepts (=build_minimax_entry()= records
+groq/allam's 4096 ceiling), so a pool that may draw a Groq leg cannot be offered
+more without failing on that draw.
+
+*What a human should decide — the agent could not:*
+
+1. *The context numbers are safe caps, not each model's own window.* GoModel
+   publishes no per-model context, so =aa-coding= says 128000 even though a Groq
+   leg drawn from it may compact earlier, and a bare =groq= pool says 16384 for
+   every Groq model. If you hit a context refusal rather than an output one,
+   this is the number to check. Reading a window from the provider listing is
+   work nobody has done.
+2. *Output is 4096 everywhere.* That is the safe floor. Raising it per model
+   needs the same measurement that produced 16384 here — one call per ceiling.
+
+*Verify live* (done 2026-10-20, on the regenerated file):
+
+#+BEGIN_SRC sh
+opencode run -m gomodel/groq/qwen/qwen3.8-27b "Reply with exactly PONG"  # PONG
+opencode run -m gomodel/aa-coding "Reply with exactly PONG2"              # PONG2
+uv run python -m pytest scripts/ -q                                       # 748 passed
+#+END_SRC
+
+The dotfiles =~/.config/opencode/opencode.jsonc= now holds 134 models, each with
+=limit=, 8 of them Zen's. Commit =07d0401= carries the code, the tests
+(=TestOpenCodeModelLimits= and the v2 shape case) and the =AGENTS.md= paragraph.
+The earlier hand fix in dotfiles =7768754= is what a sync would have undone, which
+is why the generator was changed rather than the file.
+
 * NEXT Decide what a run that skips a ranking source should do about the pools        :benchmarks:config:
 <2026-10-19 Mon>
 
