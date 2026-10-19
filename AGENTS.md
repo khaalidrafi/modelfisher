@@ -1398,6 +1398,35 @@ the flag only removes it from the client's list. `scripts/test_sync.py::TestGoos
 (7 tests) is the spec, including "an absent `agent` never loses a pool" and the other
 agents being unchanged.
 
+**OpenCode v2 wants a different block than v1 did — and a missing per-model `limit` is a 400.**
+Measured against 2.0.27 (the Guix `opencode2-bin` package), after the user upgraded:
+the `gomodel` block must carry `npm: "@ai-sdk/openai-compatible"`, because v2's
+ModelResolver refuses a provider without an SDK package (`UnsupportedPackageError`)
+before any request is sent; it must carry **no provider-level `id`/`api`/`_generated_by`**,
+which v2 logs as "omitted unsupported legacy setting" and then dies on with
+`TypeError: Invalid URL` at `LLM.compile`; and it must carry **no `options.apiKey`**,
+because v2 does not expand `{env:...}` there — it sent the literal string and the
+gateway answered `invalid master key`, so the credential is resolved from
+`env: ["GOMODEL_MASTER_KEY"]` instead. Closed by the client's own author in dotfiles
+`7768754` (his commit message records the three measurements); until this session the
+generator still wrote the v1 shape, so a sync would have undone that hand fix.
+
+Then the prompt bug: **v2 sends `limit.output` as `max_completion_tokens`**, and with no
+`limit` in the block it chose a value above Groq's ceiling — the user's prompt failed with
+Groq's own sentence, reproduced 2026-10-20 through the gateway on
+`groq/qwen/qwen3.8-27b`: `max_completion_tokens=32000` → `` `max_completion_tokens` must
+be less than or equal to `16384` `` (`... the maximum value for ... is less than the
+context_window for this model`), while `16384` answered `PONG`. `opencode_model_limits()`
+is now the one rule, and it matches what Goose and mcode already use: a `groq/` id — or the
+bare `groq` pool, which routes only Groq legs — gets `{context: 16384, output: 4096}`;
+everything else, including heterogeneous pools such as `aa-coding`, gets
+`{context: 128000, output: 4096}`, because 4096 is the measured minimum every leg of this
+gateway accepts (see `build_minimax_entry`). v2's schema requires both keys
+(`models.<id>.limit: {context, output}`). Verified end to end after regenerating the live
+file: `opencode run -m gomodel/groq/qwen/qwen3.8-27b` → `PONG`, `-m gomodel/aa-coding` →
+`PONG2`. Spec: `scripts/test_sync.py::TestOpenCodeModelLimits` (5 tests) plus
+`test_carries_the_v2_provider_shape`.
+
 **Qoder has no provider file of its own**: its custom providers live inside `~/.qoder/settings.json` under `providers.<id>`, beside the user's own settings (`permissions`, `mcpServers`, `model.name`, a hand-added provider). So `sync_qoder` loads the file, owns exactly ONE key (`QODER_PROVIDER_ID`, plus any older key whose `baseUrl` is the gateway) and rewrites nothing else — verified live: the user's tokenharbor provider and every other block survived.
 Its `apiKey` is stored **literally** (Qoder has no `{env:VAR}` indirection — its own provider holds a literal key), which is why its AGENTS entry carries `"dotfiles": False`: a redirected copy would commit a live gateway key into the dotfiles git repo.
 

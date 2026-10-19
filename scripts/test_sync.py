@@ -1492,9 +1492,7 @@ class TestBuildGoModelProvider:
             },
         }
         result = build_gomodel_provider(config)
-        assert result["id"] == "gomodel"
         assert result["name"] == "GoModel"
-        assert result["api"] == "openai"
         assert "groq/llama-3.1-8b" in result["models"]
         assert "gemini/gemini-2.0-flash" in result["models"]
 
@@ -1534,11 +1532,84 @@ class TestBuildGoModelProvider:
         result = build_gomodel_provider(config)
         assert result["models"] == {}
 
-    def test_env_and_base_url(self):
+    def test_carries_the_v2_provider_shape(self) -> None:
+        """OpenCode 2.0.27 is not backward-compatible with the v1 block.
+
+        Measured 2026-10-20 by the client's own author (dotfiles 7768754): v2
+        requires `npm`, treats provider-level `id`/`api`/`_generated_by` as
+        "unsupported legacy setting" (dropped, then `TypeError: Invalid URL`
+        at LLM.compile), and does not expand `{env:...}` inside `options`, so
+        `apiKey` reached the gateway literally and was answered `invalid master
+        key`. The working shape is this one — npm + env + baseURL + models.
+        """
         result = build_gomodel_provider({})
+        assert result["npm"] == "@ai-sdk/openai-compatible"
         assert result["env"] == ["GOMODEL_MASTER_KEY"]
-        assert result["options"]["apiKey"] == "{env:GOMODEL_MASTER_KEY}"
-        assert result["options"]["baseURL"] == "http://localhost:8080/v1"
+        assert result["options"] == {"baseURL": "http://localhost:8080/v1"}
+        assert "id" not in result
+        assert "api" not in result
+        assert "_generated_by" not in result
+
+
+# --------------------------------------------------------------------------- #
+# opencode v2: a declared `limit` is what keeps max_completion_tokens legal
+# --------------------------------------------------------------------------- #
+
+class TestOpenCodeModelLimits:
+    """v2 sends the model's `limit.output` as `max_completion_tokens`.
+
+    With no `limit` in the block it picked a value above Groq's ceiling, and the
+    user's prompt died with Groq's own sentence — reproduced through the gateway
+    on 2026-10-20 against groq/qwen/qwen3.8-27b:
+
+      400 `max_completion_tokens` must be less than or equal to `16384`,
+      the maximum value for `max_completion_tokens` is less than the
+      `context_window` for this model
+
+    with `max_completion_tokens=32000`; 16384 answered PONG. The numbers are the
+    ones Goose and mcode already use for this same gateway: Groq's 16384 ceiling
+    and an output cap of 4096, the measured minimum across the gateway's legs
+    (groq/allam caps there — see build_minimax_entry). Both keys are required by
+    v2's schema (models.<id>.limit: {context, output}).
+    """
+
+    def test_a_groq_model_carries_groqs_own_ceiling(self):
+        config = {"providers": {"groq": {"models": [{"id": "qwen/qwen3.8-27b"}]}}}
+        m = build_gomodel_provider(config)["models"]["groq/qwen/qwen3.8-27b"]
+        assert m["limit"] == {"context": 16384, "output": 4096}
+
+    def test_a_non_groq_model_carries_the_gateway_default(self):
+        config = {"providers": {"gemini": {"models": [{"id": "gemini-3.8-flash"}]}}}
+        m = build_gomodel_provider(config)["models"]["gemini/gemini-3.8-flash"]
+        assert m["limit"] == {"context": 128000, "output": 4096}
+
+    def test_a_pool_carries_the_safe_output_cap(self):
+        """A pool is heterogeneous — `aa-coding` routes through Groq legs — and
+        the client's cap is the one every leg has to accept."""
+        config = {"providers": {}, "virtual_models": [{"source": "aa-coding"}]}
+        m = build_gomodel_provider(config)["models"]["aa-coding"]
+        assert m["limit"] == {"context": 128000, "output": 4096}
+
+    def test_the_bare_groq_pool_is_a_groq_pool(self):
+        config = {
+            "providers": {"groq": {"models": [{"id": "a"}]}},
+            "virtual_models": [{"source": "groq"}],
+        }
+        m = build_gomodel_provider(config)["models"]["groq"]
+        assert m["limit"] == {"context": 16384, "output": 4096}
+
+    def test_every_model_has_both_limit_keys(self):
+        config = {
+            "providers": {
+                "groq": {"models": [{"id": "a"}]},
+                "gemini": {"models": [{"id": "b"}]},
+            },
+            "virtual_models": [{"source": "free"}],
+        }
+        models = build_gomodel_provider(config)["models"]
+        assert models
+        for mid, entry in models.items():
+            assert set(entry["limit"]) == {"context", "output"}, mid
 
 
 # --------------------------------------------------------------------------- #

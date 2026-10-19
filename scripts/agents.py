@@ -199,6 +199,24 @@ def datetime_stamp() -> str:
     return datetime.now().strftime("%Y%m%d%H%M%S")
 
 
+# OpenCode v2 sends a model's `limit.output` as `max_completion_tokens`, and its
+# schema requires both keys. 4096 is the measured minimum every leg of this
+# gateway accepts (build_minimax_entry records groq/allam's 4096 ceiling), so a
+# heterogeneous pool cannot be offered more. 16384 is Groq's own ceiling for its
+# larger models — measured 2026-10-20 through the gateway against
+# groq/qwen/qwen3.8-27b: max_completion_tokens=32000 was refused with Groq's
+# "must be less than or equal to `16384`", and 16384 answered PONG.
+OPENCODE_GROQ_LIMIT = {"context": 16384, "output": 4096}
+OPENCODE_DEFAULT_LIMIT = {"context": 128000, "output": 4096}
+
+
+def opencode_model_limits(model_id: str) -> Dict[str, int]:
+    """The per-model `limit` v2 needs. A bare `groq` pool routes only Groq legs."""
+    if model_id == "groq" or model_id.startswith("groq/") or "groq/" in model_id:
+        return dict(OPENCODE_GROQ_LIMIT)
+    return dict(OPENCODE_DEFAULT_LIMIT)
+
+
 def build_gomodel_provider(config: dict,
                            agent: Optional[str] = None) -> Dict[str, Any]:
     """Collect all models from all providers into a single GoModel provider.
@@ -220,6 +238,14 @@ def build_gomodel_provider(config: dict,
     The gate is `is_client_excluded`, not `is_vm_excluded`: a provider the user
     kept out of the aggregate pools (OpenCode Zen today) is still reachable
     through its own VM, and a client is exactly whom that VM is for.
+
+    The block is written in OpenCode **v2**'s shape, measured against 2.0.27:
+    `npm` names the SDK package, the credential comes from `env`, and there is no
+    provider-level `id`/`api` (v2 calls those "unsupported legacy setting" and
+    then fails) and no `apiKey` (v2 does not expand `{env:...}`). Every model
+    carries a `limit`, because v2 sends `limit.output` as
+    `max_completion_tokens` — see OPENCODE_GROQ_LIMIT for the Groq ceiling this
+    fixes.
     """
     go_providers = config.get("providers", {})
     oc_models = {}
@@ -242,8 +268,8 @@ def build_gomodel_provider(config: dict,
             if full_id in harness:
                 continue
             oc_models[full_id] = {
-                "id": full_id,
                 "name": full_id,
+                "limit": opencode_model_limits(full_id),
             }
 
     # Virtual models (free, the per-provider VMs, cross-provider, benchmark)
@@ -260,18 +286,20 @@ def build_gomodel_provider(config: dict,
         if str(source).endswith(IMAGE_SUFFIX):
             continue
         oc_models[source] = {
-            "id": source,
             "name": source,
+            "limit": opencode_model_limits(source),
         }
 
     return {
-        "id": "gomodel",
         "name": "GoModel",
-        "api": "openai",
-        "_generated_by": "llmfisher",
+        # v2 resolves the provider's SDK package from `npm`; without it the
+        # client fails with UnsupportedPackageError before sending a request.
+        "npm": "@ai-sdk/openai-compatible",
         "env": ["GOMODEL_MASTER_KEY"],
+        # No `apiKey` here: v2 does not expand {env:...} in options (it sent the
+        # literal string and the gateway answered "invalid master key") and
+        # resolves the credential from `env` instead.
         "options": {
-            "apiKey": "{env:GOMODEL_MASTER_KEY}",
             "baseURL": "http://localhost:8080/v1",
         },
         "models": oc_models,
