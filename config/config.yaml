@@ -1,7 +1,7 @@
 # GoModel config.yaml
-# Last auto-updated (sync.py): 2026-10-22T18:27:44.548480
-# Providers synced: cline, nvidia-nim, aimlapi, deepseek-official
-# Cross-provider virtual models: 21
+# Last auto-updated (sync.py): 2026-10-22T18:45:50.961025
+# Providers synced: xplabs
+# Cross-provider virtual models: 20
 # Image-generation pools: 0 model(s)
 # Auto-managed by sync.py
 providers:
@@ -438,6 +438,17 @@ providers:
     - id: deepseek-flash
       description: "DeepSeek V4.1 Flash official \u2014 off-peak $0.15/$0.60 (cache-hit $0.003), peak 2x 01-04 & 06-10 UTC Mon-Fri; Search & Fetch tools free until 2026-11-01. Added 2026-10-22."
     base_url: https://api.deepseek.com
+  xplabs:
+    type: openai
+    api_key: ${XPLABS_API_KEY}
+    models:
+    - id: clef-flash
+      description: "Experiential Cloud Clef Flash \u2014 ultra-free promo (R-2-29); ZDR + no-training on its cloud leg. UNVERIFIED: serving blocked on the Owner's $1 card verification (card_required, probed 2026-10-22)."
+    - id: qwen3.8-27b
+      description: Experiential's own documented free-promo test model at launch (their quickstart burn target); multi-provider waterfall. Same card_required block until verified.
+    - id: gpt-6-luna
+      description: "GPT-6 Luna \u2014 ultra-free promo (R-2-29), openai leg, no-training true (ZDR false). Same card_required block until verified."
+    base_url: https://api.experientiallabs.ai/v1
 virtual_models:
 - source: free
   description: All free chat models from all providers
@@ -536,10 +547,6 @@ virtual_models:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
-  - model: cline/minimax/minimax-m3.1-flash
-  - model: nvidia-nim/deepseek-ai/deepseek-v4.1-flash
-  - model: aimlapi/minimax/minimax-m3.1-flash
-  - model: deepseek-official/deepseek-flash
 - source: cloudflare
   description: All working cloudflare models
   strategy: failover
@@ -890,13 +897,11 @@ virtual_models:
   targets:
   - model: cline/minimax/minimax-m3.1-flash
 - source: minimax-m3.1-flash
-  description: '[cross-provider] minimax-m3.1-flash across aimlapi, cline, gmi, openrouter'
+  description: '[cross-provider] minimax-m3.1-flash across gmi, openrouter'
   strategy: round_robin
   targets:
   - model: openrouter/minimax/minimax-m3.1-flash
   - model: gmi/MiniMaxAI/MiniMax-M3.1-Flash
-  - model: cline/minimax/minimax-m3.1-flash
-  - model: aimlapi/minimax/minimax-m3.1-flash
 - source: nvidia-nim
   description: All working nvidia-nim models
   strategy: failover
@@ -912,12 +917,13 @@ virtual_models:
   strategy: failover
   targets:
   - model: deepseek-official/deepseek-flash
-- source: deepseek-v4.1-flash
-  description: '[cross-provider] deepseek-v4.1-flash across nvidia-nim, tokenharbor'
-  strategy: round_robin
+- source: xplabs
+  description: All working xplabs models
+  strategy: failover
   targets:
-  - model: tokenharbor/deepseek-v4.1-flash:free
-  - model: nvidia-nim/deepseek-ai/deepseek-v4.1-flash
+  - model: xplabs/clef-flash
+  - model: xplabs/qwen3.8-27b
+  - model: xplabs/gpt-6-luna
 - source: arena-webdev
   description: Ranked by ARENA webdev (12 models) + fallback 'free'
   strategy: failover

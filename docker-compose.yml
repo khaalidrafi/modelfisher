@@ -93,6 +93,11 @@ services:
       - AIMLAPI_API_KEY=${AIMLAPI_API_KEY}
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
 
+      # XPLabs (Experiential Labs) — R-2-32: Owner provided the xpl_ key.
+      # Platform-credit serving waits on XPLabs' own $1 card verification;
+      # the lane self-activates when that lands.
+      - XPLABS_API_KEY=${XPLABS_API_KEY}
+
       # CAREFUL EDITING THIS BLOCK: these values are typed per the GoModel
       # source (config/*.go), and a wrong shape is a crash loop, not a warning.
       # Measured 2026-10-18: CACHE_REFRESH_INTERVAL="60s" killed startup with

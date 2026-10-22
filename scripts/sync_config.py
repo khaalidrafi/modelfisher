@@ -184,6 +184,11 @@ PROVIDERS = {
     "cline": {
         "base_url": "https://api.cline.bot/api/v1",
         "api_key_env": "CLINE_API_KEY",
+        # aggregate_vm_excluded (R-2-32 round-2 review): free status is
+        # UNVERIFIED until the first live call with a real key — the lane
+        # must not sit in the shared free/arena pools while unproven. Its
+        # own <name> VM still routes. Remove the flag once verified.
+        "aggregate_vm_excluded": True,
         "models": [
             {"id": "minimax/minimax-m3.1-flash",
              "description": "MiniMax M3.1 Flash via Cline — FREE per Cline's "
@@ -207,6 +212,9 @@ PROVIDERS = {
     "nvidia-nim": {
         "base_url": "https://integrate.api.nvidia.com/v1",
         "api_key_env": "NVIDIA_NIM_API_KEY",
+        # aggregate_vm_excluded (R-2-32): unverified with a real key — same
+        # rule as cline/xplabs. Remove once the first live call verifies.
+        "aggregate_vm_excluded": True,
         "models": [
             {"id": "deepseek-ai/deepseek-v4.1-flash",
              "description": "DeepSeek V4.1 Flash on NVIDIA NIM free endpoint "
@@ -218,6 +226,9 @@ PROVIDERS = {
     "aimlapi": {
         "base_url": "https://api.aimlapi.com/v1",
         "api_key_env": "AIMLAPI_API_KEY",
+        # aggregate_vm_excluded (R-2-32): the free flag itself needs console
+        # verification — same rule as cline/xplabs. Remove once verified.
+        "aggregate_vm_excluded": True,
         "models": [
             {"id": "minimax/minimax-m3.1-flash",
              "description": "MiniMax M3.1 Flash on AI/ML API — FREE per their "
@@ -228,12 +239,54 @@ PROVIDERS = {
     "deepseek-official": {
         "base_url": "https://api.deepseek.com",
         "api_key_env": "DEEPSEEK_API_KEY",
+        # aggregate_vm_excluded (R-2-32): PAID lanes never belong in the
+        # shared free pool (off-peak $0.15/$0.60). This one is permanent
+        # unless XPLabs-style promo pricing ever appears.
+        "aggregate_vm_excluded": True,
         "models": [
             {"id": "deepseek-flash",
              "description": "DeepSeek V4.1 Flash official — off-peak "
                             "$0.15/$0.60 (cache-hit $0.003), peak 2x 01-04 & "
                             "06-10 UTC Mon-Fri; Search & Fetch tools free "
                             "until 2026-11-01. Added 2026-10-22."},
+        ],
+    },
+
+    # XPLabs (Experiential Labs) — OpenAI-compatible gateway, one base URL
+    # over a 954-model catalog (318 models LISTED for the Owner's key,
+    # probed 2026-10-22; callability is another matter: serving answers
+    # "insufficient_quota / card_required" until the Owner completes
+    # XPLabs' $1 card verification — probed live). Owner provided the xpl_
+    # key (R-2-32); it is also sealed onto both chain repos' Actions
+    # secrets. Ultra-free promo (R-2-29) covers Luna/Jev/Clef; the catalog
+    # has NO M3.1 Flash row (newest MiniMax there = minimax-m3) — verified,
+    # not just researched. DATA POLICY: clef-flash is ZDR + no-training on
+    # its experiential_cloud leg; jev-latest is NEITHER (typesafe leg) —
+    # keep secrets away from jev on this route. Key: XPLABS_API_KEY.
+    "xplabs": {
+        "base_url": "https://api.experientiallabs.ai/v1",
+        "api_key_env": "XPLABS_API_KEY",
+        # aggregate_vm_excluded (R-2-32 round-2 review): reachable is not
+        # free — nothing here is verified until the first live call, so the
+        # lane stays out of the shared free/arena pools. Remove once
+        # verified.
+        "aggregate_vm_excluded": True,
+        "models": [
+            {"id": "clef-flash",
+             "description": "Experiential Cloud Clef Flash — ultra-free "
+                            "promo (R-2-29); ZDR + no-training on its cloud "
+                            "leg. UNVERIFIED: serving blocked on the Owner's "
+                            "$1 card verification (card_required, probed "
+                            "2026-10-22)."},
+            {"id": "qwen3.8-27b",
+             "description": "Experiential's own documented free-promo test "
+                            "model at launch (their quickstart burn target); "
+                            "multi-provider waterfall. Same card_required "
+                            "block until verified."},
+            {"id": "gpt-6-luna",
+             "description": "GPT-6 Luna — ultra-free promo (R-2-29), openai "
+                            "leg, no-training true (ZDR false). Same "
+                            "card_required block until verified."},
         ],
     },
 
