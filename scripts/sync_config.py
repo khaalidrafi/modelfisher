@@ -185,12 +185,54 @@ PROVIDERS = {
         "api_key_env": "CLINE_API_KEY",
         "models": [
             {"id": "minimax/minimax-m3.1-flash",
-             "description": "MiniMax M3.1 Flash via Cline's free tier "
-                            "(1M ctx, ~200 tok/s; account daily-allowance "
-                            "metered — errors rather than bills past it)",
+             "description": "MiniMax M3.1 Flash via Cline — FREE per Cline's "
+                            "official announcement (1M ctx, ~200 tok/s). "
+                            "UNVERIFIED with a real key: the API catalog tags "
+                            "no minimax id :free and the API leg is "
+                            "credit-metered per docs (402) — verify free "
+                            "status on the first live call; the 0/0 pricing "
+                            "is the declared expectation, not a measurement.",
              "metadata": {"pricing": {"currency": "USD",
                                       "input_per_mtok": 0,
                                       "output_per_mtok": 0}}},
+        ],
+    },
+
+    # --- Task 2-21 lanes, RESTORED into the generator (R-2-31 round 2) ----
+    # They had been wired into the GENERATED config.yaml only; the next
+    # sync (284c79d, adding cline) silently dropped all three — a generated
+    # file is an output, never an input. Declared here so every future sync
+    # reproduces them; docker-compose injects each key from .env.
+    "nvidia-nim": {
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "api_key_env": "NVIDIA_NIM_API_KEY",
+        "models": [
+            {"id": "deepseek-ai/deepseek-v4.1-flash",
+             "description": "DeepSeek V4.1 Flash on NVIDIA NIM free endpoint "
+                            "— free tier ~40 RPM, no per-token billing "
+                            "(build.nvidia.com key). 1M ctx, multimodal, MIT "
+                            "weights. Added 2026-10-22."},
+        ],
+    },
+    "aimlapi": {
+        "base_url": "https://api.aimlapi.com/v1",
+        "api_key_env": "AIMLAPI_API_KEY",
+        "models": [
+            {"id": "minimax/minimax-m3.1-flash",
+             "description": "MiniMax M3.1 Flash on AI/ML API — FREE per their "
+                            "Oct 2026 table (verify free flag in console). "
+                            "1M ctx, reasoning always on. Added 2026-10-22."},
+        ],
+    },
+    "deepseek-official": {
+        "base_url": "https://api.deepseek.com",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "models": [
+            {"id": "deepseek-flash",
+             "description": "DeepSeek V4.1 Flash official — off-peak "
+                            "$0.15/$0.60 (cache-hit $0.003), peak 2x 01-04 & "
+                            "06-10 UTC Mon-Fri; Search & Fetch tools free "
+                            "until 2026-11-01. Added 2026-10-22."},
         ],
     },
 

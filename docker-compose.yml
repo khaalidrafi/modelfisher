@@ -86,6 +86,13 @@ services:
       # API Keys (a console action, NOT the CLI's OAuth back-and-forth).
       - CLINE_API_KEY=${CLINE_API_KEY}
 
+      # Task 2-21 lanes (restored into sync_config.py by R-2-31 round 2 —
+      # they had been wired into the generated config.yaml only and the next
+      # sync dropped them). Same .env pattern: key lands -> compose up -> lane.
+      - NVIDIA_NIM_API_KEY=${NVIDIA_NIM_API_KEY}
+      - AIMLAPI_API_KEY=${AIMLAPI_API_KEY}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
+
       # CAREFUL EDITING THIS BLOCK: these values are typed per the GoModel
       # source (config/*.go), and a wrong shape is a crash loop, not a warning.
       # Measured 2026-10-18: CACHE_REFRESH_INTERVAL="60s" killed startup with
