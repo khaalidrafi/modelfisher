@@ -175,11 +175,12 @@ PROVIDERS = {
     # API Keys), not the CLI's OAuth back-and-forth: the same key configures
     # the CLI non-interactively (`cline auth -p cline -k ... -m ...`) and
     # drives this gateway leg, so one console action lights both bodies.
-    # minimax/minimax-m3.1-flash is LIVE in the provider's public /v1/models
-    # dump (probed 2026-10-22 unauthenticated); Cline announced the MiniMax
-    # M3.1 line FREE — metered by account daily allowance, so the burn shape
-    # is allowance, not dollars (verify on the first live call). Pricing is
-    # declared 0/0 accordingly. Key: CLINE_API_KEY.
+    # minimax/minimax-m3.1-flash is LIVE in the provider's public
+    # /api/v1/models dump (probed 2026-10-22 unauthenticated, 468 models);
+    # Cline announced the MiniMax M3.1 line FREE — but see the description
+    # hedge: the API leg is credit-metered per docs, so free status is
+    # UNVERIFIED until the first live call. Pricing declared 0/0 as the
+    # expectation, not a measurement. Key: CLINE_API_KEY.
     "cline": {
         "base_url": "https://api.cline.bot/api/v1",
         "api_key_env": "CLINE_API_KEY",
