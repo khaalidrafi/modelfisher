@@ -1,6 +1,6 @@
 # GoModel config.yaml
-# Last auto-updated (sync.py): 2026-10-22T18:45:50.961025
-# Providers synced: xplabs
+# Last auto-updated (sync.py): 2026-10-22T18:52:22.773487
+# Providers synced: cline
 # Cross-provider virtual models: 20
 # Image-generation pools: 0 model(s)
 # Auto-managed by sync.py
@@ -410,7 +410,7 @@ providers:
     api_key: ${CLINE_API_KEY}
     models:
     - id: minimax/minimax-m3.1-flash
-      description: "MiniMax M3.1 Flash via Cline \u2014 FREE per Cline's official announcement (1M ctx, ~200 tok/s). UNVERIFIED with a real key: the API catalog tags no minimax id :free and the API leg is credit-metered per docs (402) \u2014 verify free status on the first live call; the 0/0 pricing is the declared expectation, not a measurement."
+      description: "MiniMax M3.1 Flash via Cline \u2014 burn-tested live 2026-10-22: 200 + correct content + usage.cost 0 (API leg serves it FREE, is_byok false; quota ceiling and promo duration unknown \u2014 EXPIRY LAW watch). 1M ctx, reasoning model: give max_tokens headroom (5-token caps 500 'empty response content'). Non-stream answers arrive wrapped in a {\"data\": ...} envelope; stream is standard SSE. Pricing 0/0 is now a MEASUREMENT."
       metadata:
         pricing:
           currency: USD

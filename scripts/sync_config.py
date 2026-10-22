@@ -175,29 +175,44 @@ PROVIDERS = {
     # API Keys), not the CLI's OAuth back-and-forth: the same key configures
     # the CLI non-interactively (`cline auth -p cline -k ... -m ...`) and
     # drives this gateway leg, so one console action lights both bodies.
-    # minimax/minimax-m3.1-flash is LIVE in the provider's public
-    # /api/v1/models dump (probed 2026-10-22 unauthenticated, 468 models);
-    # Cline announced the MiniMax M3.1 line FREE — but see the description
-    # hedge: the API leg is credit-metered per docs, so free status is
-    # UNVERIFIED until the first live call. Pricing declared 0/0 as the
-    # expectation, not a measurement. Key: CLINE_API_KEY.
+    # BURN-TESTED 2026-10-22 ~18:47Z with the Owner's key (R-2-33): POST
+    # /api/v1/chat/completions minimax/minimax-m3.1-flash -> 200, correct
+    # content, and the billing fields THEMSELVES read zero — usage.cost = 0,
+    # usage.market_cost = 0, is_byok = false. The API leg serves M3.1 Flash
+    # at $0 as measured; the docs' "free models are only available in the
+    # Cline IDE Extension and CLI" is falsified on this account today.
+    # Hedges that remain: quota ceiling and promo duration are unknown
+    # (their free-promo doctrine says limited-time / limited-quota), so the
+    # description keeps an expiry watch.
+    # WIRE FACTS the burn test exposed (all live-measured, docs disagree):
+    # - Non-stream SUCCESS bodies are ENVELOPED: {"data": <openai body>,
+    #   "success": true}; errors come as {"error": ..., "success": false}.
+    #   The docs show a plain unwrapped body — the live gateway disagrees.
+    # - Streaming is standard OpenAI SSE (plain data: chunks) — unaffected.
+    # - max_tokens needs headroom: reasoning tokens burn first, and a 5-token
+    #   cap 500s with {"error": "empty response content"}. Keep caps >= ~64.
     "cline": {
         "base_url": "https://api.cline.bot/api/v1",
         "api_key_env": "CLINE_API_KEY",
-        # aggregate_vm_excluded (R-2-32 round-2 review): free status is
-        # UNVERIFIED until the first live call with a real key — the lane
-        # must not sit in the shared free/arena pools while unproven. Its
-        # own <name> VM still routes. Remove the flag once verified.
+        # aggregate_vm_excluded (R-2-33, reason updated): FREENESS is verified
+        # (usage.cost = 0 measured), but GoModel's openai parser has never
+        # parsed this provider's non-stream {"data": ...} envelope — the
+        # declared type is a gate, and the GATEWAY decides, not the docs.
+        # Stays out of the shared free/arena pools until a gateway-side
+        # non-stream call through cline/<model> proves the envelope parses.
+        # Its own <name> VM still routes. Remove the flag once verified.
         "aggregate_vm_excluded": True,
         "models": [
             {"id": "minimax/minimax-m3.1-flash",
-             "description": "MiniMax M3.1 Flash via Cline — FREE per Cline's "
-                            "official announcement (1M ctx, ~200 tok/s). "
-                            "UNVERIFIED with a real key: the API catalog tags "
-                            "no minimax id :free and the API leg is "
-                            "credit-metered per docs (402) — verify free "
-                            "status on the first live call; the 0/0 pricing "
-                            "is the declared expectation, not a measurement.",
+             "description": "MiniMax M3.1 Flash via Cline — burn-tested live "
+                            "2026-10-22: 200 + correct content + usage.cost 0 "
+                            "(API leg serves it FREE, is_byok false; quota "
+                            "ceiling and promo duration unknown — EXPIRY LAW "
+                            "watch). 1M ctx, reasoning model: give max_tokens "
+                            "headroom (5-token caps 500 'empty response "
+                            "content'). Non-stream answers arrive wrapped in "
+                            "a {\"data\": ...} envelope; stream is standard "
+                            "SSE. Pricing 0/0 is now a MEASUREMENT.",
              "metadata": {"pricing": {"currency": "USD",
                                       "input_per_mtok": 0,
                                       "output_per_mtok": 0}}},
