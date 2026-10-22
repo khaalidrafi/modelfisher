@@ -79,6 +79,13 @@ services:
       # TYPESAFE_API_KEY in .env and re-running `compose up -d` is enough.
       - JEV_API_KEY=${TYPESAFE_API_KEY}
 
+      # Cline provider (api.cline.bot, OpenAI-compatible) resolves this name
+      # for its credential, same .env interpolation as JEV above: one line in
+      # .env (CLINE_API_KEY=...), then `compose up -d` — the lane self-activates
+      # when the key lands. Key is minted at app.cline.bot -> Settings ->
+      # API Keys (a console action, NOT the CLI's OAuth back-and-forth).
+      - CLINE_API_KEY=${CLINE_API_KEY}
+
       # CAREFUL EDITING THIS BLOCK: these values are typed per the GoModel
       # source (config/*.go), and a wrong shape is a crash loop, not a warning.
       # Measured 2026-10-18: CACHE_REFRESH_INTERVAL="60s" killed startup with

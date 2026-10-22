@@ -169,6 +169,31 @@ PROVIDERS = {
         "base_url": "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
     },
 
+    # Cline — the agent company's own API (OpenAI-compatible, api.cline.bot).
+    # Owner order 2026-10-22 18:16Z "add cline". The docs-read answer to the
+    # auth question is the PLAIN API KEY path (app.cline.bot -> Settings ->
+    # API Keys), not the CLI's OAuth back-and-forth: the same key configures
+    # the CLI non-interactively (`cline auth -p cline -k ... -m ...`) and
+    # drives this gateway leg, so one console action lights both bodies.
+    # minimax/minimax-m3.1-flash is LIVE in the provider's public /v1/models
+    # dump (probed 2026-10-22 unauthenticated); Cline announced the MiniMax
+    # M3.1 line FREE — metered by account daily allowance, so the burn shape
+    # is allowance, not dollars (verify on the first live call). Pricing is
+    # declared 0/0 accordingly. Key: CLINE_API_KEY.
+    "cline": {
+        "base_url": "https://api.cline.bot/api/v1",
+        "api_key_env": "CLINE_API_KEY",
+        "models": [
+            {"id": "minimax/minimax-m3.1-flash",
+             "description": "MiniMax M3.1 Flash via Cline's free tier "
+                            "(1M ctx, ~200 tok/s; account daily-allowance "
+                            "metered — errors rather than bills past it)",
+             "metadata": {"pricing": {"currency": "USD",
+                                      "input_per_mtok": 0,
+                                      "output_per_mtok": 0}}},
+        ],
+    },
+
     # OpenCode Zen. Its `-free` ids are free *inside OpenCode* and free nowhere
     # else, so they are declared client_only: no gateway VM, no pool target and
     # no entry in any client's gateway block. The only route that serves them
