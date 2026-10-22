@@ -243,6 +243,10 @@ providers:
     models:
     - id: cohere/north-mini-code:free
       description: North Mini Code is Cohere's first agentic coding model and the debut of its North family. A sparse mixture-of-experts model with 30B total parameters and 3B active, it is optimized...
+    - id: deepseek/deepseek-v4.1-flash-1017
+      description: "DeepSeek V4.1 Flash 1017 revision via OpenRouter \u2014 $0.15/$0.60 per 1M FLAT (no peak markup; official API doubles at peak). 1M ctx, multimodal, MIT weights. Added 2026-10-22."
+    - id: deepseek/deepseek-v4.1-flash:batch
+      description: "DeepSeek V4.1 Flash batch route via OpenRouter \u2014 $0.05/$0.15 per 1M, cheapest V4.1 Flash found anywhere; async/batch lanes. Added 2026-10-22."
     - id: dots-studio/dots-3-note-preview:free
       description: Dots3-Note Preview is an open-weight mixture-of-experts model from Dots Studio, with 16B active parameters out of 280B total. It is the lightest model in the Dots 3 family and is...
     - id: google/gemma-4-26b-a4b-it:free
@@ -251,6 +255,8 @@ providers:
       description: Gemma 4 31B Instruct is Google DeepMind's 30.7B dense multimodal model supporting text and image input with text output. Features a 256K token context window, configurable thinking/reasoning mode, native function...
     - id: liquid/lfm-2.5-2.6b:free
       description: LFM2.5-2.6B is a compact reasoning model from Liquid AI. It is suited for agent workflows, data extraction, RAG, and long-context processing. Liquid advises against using it for agentic coding or...
+    - id: minimax/minimax-m3.1-flash
+      description: "MiniMax M3.1 Flash via OpenRouter \u2014 $0.15/$0.60 per 1M, 1M ctx. The :free variant ENDED 2026-10-22 (verified live probe); paid route live. Added 2026-10-22."
     - id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
       description: "NVIDIA Nemotron\u2122 3 Nano Omni is a 30B-A3B open multimodal model designed to function as a perception and context sub-agent in enterprise agent systems. It accepts text, image, video, and..."
     - id: nvidia/nemotron-3-super-120b-a12b:free
@@ -377,6 +383,8 @@ providers:
     models:
     - id: nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16
       description: ''
+    - id: MiniMaxAI/MiniMax-M3.1-Flash
+      description: "MiniMax M3.1 Flash on GMI Cloud \u2014 $0.15/$0.60, cached $0.015, FP8, 1,048,576 ctx. PAID (no free tier found 2026-10-22); needs GMI_API_KEY. Added 2026-10-22."
     base_url: https://api.gmi-serving.com/v1
   jev:
     type: jev
@@ -397,6 +405,27 @@ providers:
           input_per_mtok: 0.042
           output_per_mtok: 0
     base_url: https://api.typesafe.ai
+  nvidia-nim:
+    type: openai
+    api_key: ${NVIDIA_NIM_API_KEY}
+    models:
+    - id: deepseek-ai/deepseek-v4.1-flash
+      description: "DeepSeek V4.1 Flash on NVIDIA NIM free endpoint \u2014 free tier ~40 RPM, no per-token billing (build.nvidia.com key). 1M ctx, multimodal, MIT weights. Added 2026-10-22."
+    base_url: https://integrate.api.nvidia.com/v1
+  aimlapi:
+    type: openai
+    api_key: ${AIMLAPI_API_KEY}
+    models:
+    - id: minimax/minimax-m3.1-flash
+      description: "MiniMax M3.1 Flash on AI/ML API \u2014 FREE per their Oct 2026 table (verify free flag in console). 1M ctx, reasoning always on. Added 2026-10-22."
+    base_url: https://api.aimlapi.com/v1
+  deepseek-official:
+    type: openai
+    api_key: ${DEEPSEEK_API_KEY}
+    models:
+    - id: deepseek-flash
+      description: "DeepSeek V4.1 Flash official \u2014 off-peak $0.15/$0.60 (cache-hit $0.003), peak 2x 01-04 & 06-10 UTC Mon-Fri; Search & Fetch tools free until 2026-11-01. Added 2026-10-22."
+    base_url: https://api.deepseek.com
 virtual_models:
 - source: free
   description: All free chat models from all providers
@@ -495,6 +524,8 @@ virtual_models:
   - model: zai/glm-4.7-flash
   - model: zai/glm-4.5-flash
   - model: zai/glm-4.6v-flash
+  - model: nvidia-nim/deepseek-ai/deepseek-v4.1-flash
+  - model: aimlapi/minimax/minimax-m3.1-flash
 - source: cloudflare
   description: All working cloudflare models
   strategy: failover
