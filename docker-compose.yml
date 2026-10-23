@@ -52,9 +52,12 @@ services:
       - FAILOVER_RETRY_ON_STATUSES=4xx,5xx
       - FAILOVER_MAX_ATTEMPTS=5
 
-      # Retries: 1 attempt, 3s backoff, circuit breaker per model
-      - RETRY_MAX_RETRIES=1
-      - RETRY_INITIAL_BACKOFF=3s
+      # Retries: 3 attempts, 5s initial backoff, circuit breaker per model
+      # (Owner 2026-10-23 19:58Z: zai is very rate limited but works after a
+      # few retries — same-model RETRY must absorb 429 before FAILOVER
+      # sweeps to the next leg; backoff grows per attempt)
+      - RETRY_MAX_RETRIES=3
+      - RETRY_INITIAL_BACKOFF=5s
       - CIRCUIT_BREAKER_SCOPE=model
 
       # A provider leg that sends no headers in 30s is cut and failover moves
