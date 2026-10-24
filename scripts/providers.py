@@ -850,6 +850,18 @@ def filter_image_models(provider_name: str, models: List[Dict]) -> List[Dict]:
     kept = [m for m in models if is_image_model(m)]
     if provider_name == "openrouter":
         kept = [m for m in kept if openrouter_image_is_free(m)]
+    if provider_name == "respan":
+        # Declared-not-probed is safe only where the listing price is the
+        # truth. Respan's prices lie about reachability: every route on this
+        # BYOK account answers 401 activation_required (probed 2026-10-24,
+        # 61 chat candidates, 0 working), and a generator can only be
+        # verified with a real draw — which, the moment credits or a BYOK
+        # key land on the dashboard, BILLS for the picture. 102 unprobed
+        # generators from the first sync run are exactly the hazard the
+        # kilo comment warns about, so the whole image half is refused:
+        # no Respan generator is declared until one is proven callable for
+        # free.
+        return []
     return kept
 
 
@@ -921,6 +933,37 @@ def filter_chat(provider_name: str, models: List[Dict]) -> List[Dict]:
                         continue
                 except (ValueError, TypeError):
                     pass
+        return filtered
+
+    if provider_name == "respan":
+        filtered = []
+        for m in models:
+            mid = m["id"]
+            # Respan's listing carries a numeric price table on every row
+            # ({"input_cost": 0.08, "output_cost": 0.5, ...price_unit keys}),
+            # so the cut is the same idea as openrouter's zero-priced filter
+            # with different key names. A missing/None pricing block counts
+            # as paid: default 1.0 keeps the row out unless a suffix or the
+            # kimi clause saves it.
+            pricing = m.get("pricing") or {}
+            try:
+                if (float(pricing.get("input_cost", 1)) == 0.0
+                        and float(pricing.get("output_cost", 1)) == 0.0):
+                    filtered.append(m)
+                    continue
+            except (ValueError, TypeError):
+                pass
+            # Free-suffixed ids (span-01-free, span-01-lite:free) and the
+            # Owner-directed kimi k3.1 routes (2026-10-24: "add their key to
+            # gomodel for free kimi k3.1"). The kimi rows are PAID on the
+            # listing ($2/$10 kimi-k3.1-pro) — they ride along so the probe
+            # can verify the claim against the live endpoint. Safe: the
+            # account holds no credits, so every call answers 401
+            # activation_required and nothing is billed. If credits or BYOK
+            # keys ever land on the Respan dashboard, these probes cost
+            # fractions of a cent at max_tokens=1.
+            if mid.endswith((":free", "-free")) or "kimi-k3" in mid.lower():
+                filtered.append(m)
         return filtered
 
     return models

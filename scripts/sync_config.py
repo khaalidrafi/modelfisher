@@ -442,6 +442,42 @@ PROVIDERS = {
         ],
     },
 
+    # Respan (formerly Keywords AI, YC W24) — hosted BYOK gateway, one
+    # OpenAI-compatible endpoint over ~2800 models. Owner-ordered 2026-10-24
+    # ("add their key to gomodel for free kimi k3.1"). The listing's own price
+    # table marks 29 rows $0 (span-01 family, gemma-4, glm-4.x-flash,
+    # apodex-1.1-mini, openrouter fusion/pareto-code/bodybuilder) and the
+    # filter_chat respan branch cuts the 2831-row listing to exactly those
+    # plus the free-suffixed ids and the kimi-k3 routes — the probe then
+    # verifies against the live endpoint instead of trusting the prices.
+    #
+    # Measured live 2026-10-24 with the Owner's key: EVERY route — zero-priced
+    # rows included — answers 401 "Please add your <Provider> API key in
+    # Settings -> Providers, or add credits in Settings -> Credits"
+    # (code activation_required, is_customer_owned_failure true). Respan is
+    # pure BYOK: its Free plan sells observability features (100k logs, 1k
+    # scores), never tokens; their pricing page's gateway row is literally
+    # "Key vault (BYOK)". Expected probe outcome is 0 working models and no
+    # config write; the entry stays so a future credit grant or dashboard
+    # BYOK key is caught by the next re-probe. The kimi routes answer the
+    # Owner's question with the provider's own sentence: there is no free
+    # kimi k3.1 here — kimi-k3.1-pro lists $2/$10.
+    #
+    # The real free kimi lives elsewhere: Moonshot's coding-kimi-k3-free
+    # ($0/$0, 5 RPM / 100 RPD / 1M tokens/day, 1.05M ctx) — see the follow-up
+    # hunt before spending any more time on this lane.
+    #
+    # aggregate_vm_excluded: even if a row turns out callable, Respan legs of
+    # models gomodel already serves direct (gemma via gemini, glm via zai,
+    # allam via groq, fusion via openrouter) must not join the shared free
+    # pool until one is verified; a middleman leg of an existing direct leg
+    # only adds latency and a second party logging the traffic.
+    "respan": {
+        "base_url": "https://api.respan.ai/api/v1",
+        "api_key_env": "RESPAN_API_KEY",
+        "aggregate_vm_excluded": True,
+    },
+
 }
 
 # --------------------------------------------------------------------------- #
