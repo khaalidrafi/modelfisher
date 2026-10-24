@@ -333,6 +333,49 @@ PROVIDERS = {
         "client_agents": ["opencode"],
     },
 
+    # Ant Ling (Ant Group open platform, api.ant-ling.com/v1 — OpenAI-shape).
+    # R-2-61: Owner provided the sk-studio key ("free tokens daily" — a daily
+    # free grant on the platform). Burned LIVE direct 2026-10-24: /v1/models
+    # 200 (11 ids owned_by AntLing) + chat/completions 200 on Ling-3.0-flash
+    # with usage. aggregate_vm_excluded until a gateway-side antling/<model>
+    # call proves the parse (same rule as cline/xplabs/nvidia-nim). Reasoning
+    # models: reasoning_content burns max_tokens first (cline lesson) — give
+    # caps headroom. Chat ids declared; Ming-3.0 audio family (asr/tts) is a
+    # different modality and stays undeclared. Key: ANTLING_API_KEY.
+    "antling": {
+        "base_url": "https://api.ant-ling.com/v1",
+        "api_key_env": "ANTLING_API_KEY",
+        "aggregate_vm_excluded": True,
+        "models": [
+            {"id": "Ling-3.0-flash",
+             "description": "Ant Ling 3.0 Flash — burn-tested live direct "
+                            "2026-10-24: chat/completions 200 + usage; "
+                            "reasoning model (reasoning_content burns "
+                            "max_tokens first — give caps headroom). Daily "
+                            "free grant per Owner; grant size/duration "
+                            "undated — EXPIRY LAW watch."},
+            {"id": "Ling-3.1-flash",
+             "description": "Ant Ling newest flash tier (560B total / 25B "
+                            "active per public listings). Daily free grant; "
+                            "unprobed."},
+            {"id": "Ling-3.0-flash-VL",
+             "description": "Ant Ling 3.0 Flash vision leg (image input). "
+                            "Daily free grant; unprobed."},
+            {"id": "Ling-3.0-tiny",
+             "description": "Ant Ling 3.0 small tier. Daily free grant; "
+                            "unprobed."},
+            {"id": "Ling-2.6-flash",
+             "description": "Ant Ling 2.6 flash tier. Daily free grant; "
+                            "unprobed."},
+            {"id": "Ling-2.6-1T",
+             "description": "Ant Ling 2.6 1T-scale tier. Daily free grant; "
+                            "unprobed."},
+            {"id": "Ring-2.6-1T",
+             "description": "Ant Ling Ring reasoning 1T-scale tier. Daily "
+                            "free grant; unprobed."},
+        ],
+    },
+
     # --- Add more below ---
 
     "bai": {

@@ -101,6 +101,13 @@ services:
       # the lane self-activates when that lands.
       - XPLABS_API_KEY=${XPLABS_API_KEY}
 
+      # Ant Ling (Ant Group open platform, api.ant-ling.com/v1) — R-2-61:
+      # Owner provided the sk-studio key ("free tokens daily"). Same .env
+      # pattern: ANTLING_API_KEY=... then `compose up -d` — the lane
+      # self-activates. Declared in scripts/sync_config.py (generator) so
+      # syncs reproduce it; key burn-tested live direct 2026-10-24.
+      - ANTLING_API_KEY=${ANTLING_API_KEY}
+
       # CAREFUL EDITING THIS BLOCK: these values are typed per the GoModel
       # source (config/*.go), and a wrong shape is a crash loop, not a warning.
       # Measured 2026-10-18: CACHE_REFRESH_INTERVAL="60s" killed startup with

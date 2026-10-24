@@ -449,6 +449,25 @@ providers:
     - id: gpt-6-luna
       description: "GPT-6 Luna \u2014 ultra-free promo (R-2-29), openai leg, no-training true (ZDR false). Same card_required block until verified."
     base_url: https://api.experientiallabs.ai/v1
+  antling:
+    type: openai
+    api_key: ${ANTLING_API_KEY}
+    models:
+    - id: Ling-3.0-flash
+      description: "Ant Ling 3.0 Flash \u2014 burn-tested live direct 2026-10-24: chat/completions 200 + usage; reasoning model (reasoning_content burns max_tokens first \u2014 give caps headroom). Daily free grant per Owner; grant size/duration undated \u2014 EXPIRY LAW watch."
+    - id: Ling-3.1-flash
+      description: "Ant Ling newest flash tier (560B total / 25B active per public listings). Daily free grant; unprobed."
+    - id: Ling-3.0-flash-VL
+      description: "Ant Ling 3.0 Flash vision leg (image input). Daily free grant; unprobed."
+    - id: Ling-3.0-tiny
+      description: "Ant Ling 3.0 small tier. Daily free grant; unprobed."
+    - id: Ling-2.6-flash
+      description: "Ant Ling 2.6 flash tier. Daily free grant; unprobed."
+    - id: Ling-2.6-1T
+      description: "Ant Ling 2.6 1T-scale tier. Daily free grant; unprobed."
+    - id: Ring-2.6-1T
+      description: "Ant Ling Ring reasoning 1T-scale tier. Daily free grant; unprobed."
+    base_url: https://api.ant-ling.com/v1
 virtual_models:
 - source: free
   description: All free chat models from all providers
