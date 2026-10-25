@@ -417,27 +417,6 @@ providers:
           input_per_mtok: 0
           output_per_mtok: 0
     base_url: https://api.cline.bot/api/v1
-  nvidia-nim:
-    type: openai
-    api_key: ${NVIDIA_NIM_API_KEY}
-    models:
-    - id: deepseek-ai/deepseek-v4.1-flash
-      description: "DeepSeek V4.1 Flash on NVIDIA NIM free endpoint \u2014 free tier ~40 RPM, no per-token billing (build.nvidia.com key). 1M ctx, multimodal, MIT weights. Added 2026-10-22."
-    base_url: https://integrate.api.nvidia.com/v1
-  aimlapi:
-    type: openai
-    api_key: ${AIMLAPI_API_KEY}
-    models:
-    - id: minimax/minimax-m3.1-flash
-      description: "MiniMax M3.1 Flash on AI/ML API \u2014 FREE per their Oct 2026 table (verify free flag in console). 1M ctx, reasoning always on. Added 2026-10-22."
-    base_url: https://api.aimlapi.com/v1
-  deepseek-official:
-    type: openai
-    api_key: ${DEEPSEEK_API_KEY}
-    models:
-    - id: deepseek-flash
-      description: "DeepSeek V4.1 Flash official \u2014 off-peak $0.15/$0.60 (cache-hit $0.003), peak 2x 01-04 & 06-10 UTC Mon-Fri; Search & Fetch tools free until 2026-11-01. Added 2026-10-22."
-    base_url: https://api.deepseek.com
   xplabs:
     type: openai
     api_key: ${XPLABS_API_KEY}

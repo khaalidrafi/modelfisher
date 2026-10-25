@@ -89,12 +89,10 @@ services:
       # API Keys (a console action, NOT the CLI's OAuth back-and-forth).
       - CLINE_API_KEY=${CLINE_API_KEY}
 
-      # Task 2-21 lanes (restored into sync_config.py by R-2-31 round 2 —
-      # they had been wired into the generated config.yaml only and the next
-      # sync dropped them). Same .env pattern: key lands -> compose up -> lane.
-      - NVIDIA_NIM_API_KEY=${NVIDIA_NIM_API_KEY}
-      - AIMLAPI_API_KEY=${AIMLAPI_API_KEY}
-      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
+      # Task 2-21 keyless lanes REMOVED (R-2-65): nvidia-nim/aimlapi/
+      # deepseek-official — Owner never issued keys ("I didn't give it",
+      # 2026-10-25); anonymous NIM completions answer "authorization was
+      # missing". Dead unregistered lanes are deleted on sight.
 
       # XPLabs (Experiential Labs) — R-2-32: Owner provided the xpl_ key.
       # Platform-credit serving waits on XPLabs' own $1 card verification;

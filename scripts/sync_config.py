@@ -219,54 +219,13 @@ PROVIDERS = {
         ],
     },
 
-    # --- Task 2-21 lanes, RESTORED into the generator (R-2-31 round 2) ----
-    # They had been wired into the GENERATED config.yaml only; the next
-    # sync (284c79d, adding cline) silently dropped all three — a generated
-    # file is an output, never an input. Declared here so every future sync
-    # reproduces them; docker-compose injects each key from .env.
-    "nvidia-nim": {
-        "base_url": "https://integrate.api.nvidia.com/v1",
-        "api_key_env": "NVIDIA_NIM_API_KEY",
-        # aggregate_vm_excluded (R-2-32): unverified with a real key — same
-        # rule as cline/xplabs. Remove once the first live call verifies.
-        "aggregate_vm_excluded": True,
-        "models": [
-            {"id": "deepseek-ai/deepseek-v4.1-flash",
-             "description": "DeepSeek V4.1 Flash on NVIDIA NIM free endpoint "
-                            "— free tier ~40 RPM, no per-token billing "
-                            "(build.nvidia.com key). 1M ctx, multimodal, MIT "
-                            "weights. Added 2026-10-22."},
-        ],
-    },
-    "aimlapi": {
-        "base_url": "https://api.aimlapi.com/v1",
-        "api_key_env": "AIMLAPI_API_KEY",
-        # aggregate_vm_excluded (R-2-32): the free flag itself needs console
-        # verification — same rule as cline/xplabs. Remove once verified.
-        "aggregate_vm_excluded": True,
-        "models": [
-            {"id": "minimax/minimax-m3.1-flash",
-             "description": "MiniMax M3.1 Flash on AI/ML API — FREE per their "
-                            "Oct 2026 table (verify free flag in console). "
-                            "1M ctx, reasoning always on. Added 2026-10-22."},
-        ],
-    },
-    "deepseek-official": {
-        "base_url": "https://api.deepseek.com",
-        "api_key_env": "DEEPSEEK_API_KEY",
-        # aggregate_vm_excluded (R-2-32): PAID lanes never belong in the
-        # shared free pool (off-peak $0.15/$0.60). This one is permanent
-        # unless XPLabs-style promo pricing ever appears.
-        "aggregate_vm_excluded": True,
-        "models": [
-            {"id": "deepseek-flash",
-             "description": "DeepSeek V4.1 Flash official — off-peak "
-                            "$0.15/$0.60 (cache-hit $0.003), peak 2x 01-04 & "
-                            "06-10 UTC Mon-Fri; Search & Fetch tools free "
-                            "until 2026-11-01. Added 2026-10-22."},
-        ],
-    },
-
+    # --- Task 2-21 lanes — keyless ones removed (R-2-65) -----------------
+    # nvidia-nim / aimlapi / deepseek-official were wired 2026-10-22 but the
+    # Owner NEVER issued keys for them ("I didn't give it", 2026-10-25):
+    # zero key material in the sealed set, owner-keys stash, or local env;
+    # anonymous NIM completions answer "authorization was missing". Dead
+    # unregistered lanes are deleted on sight (NO-ACCOUNT-DEAD law). XPLabs
+    # below is the one Task 2-21 lane with a real Owner key.
     # XPLabs (Experiential Labs) — OpenAI-compatible gateway, one base URL
     # over a 954-model catalog (318 models LISTED for the Owner's key,
     # probed 2026-10-22; callability is another matter: serving answers
