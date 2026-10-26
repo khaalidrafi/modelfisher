@@ -1,5 +1,5 @@
 #+TITLE: LLMFisher — what a human should review
-#+DATE: <2026-10-04 Sat>
+#+DATE: <2026-10-04 Sun>
 #+OPTIONS: toc:nil num:nil
 
 Working notes on the changes the agent made in the sessions around 2026-10-04.
