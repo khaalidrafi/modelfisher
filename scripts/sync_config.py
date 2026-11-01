@@ -169,6 +169,16 @@ PROVIDERS = {
         "base_url": "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
     },
 
+    # Moonmath — OpenAI-compatible aggregator (zro.moonmath.ai/v1).
+    # Owner order 2026-11-01 01:29 #hq: new API posted in #hq, key + base
+    # URL sealed in the vault (MOONMATH_API_KEY / MOONMATH_BASE_URL).
+    # Unknown vendor shape: default openai probing (listing + per-model
+    # probe) files whatever the endpoint actually serves; adjust flags
+    # (keyless / media / client_only) only on measured evidence.
+    "moonmath": {
+        "base_url": "https://zro.moonmath.ai/v1",
+    },
+
     # Cline — the agent company's own API (OpenAI-compatible, api.cline.bot).
     # Owner order 2026-10-22 18:16Z "add cline". The docs-read answer to the
     # auth question is the PLAIN API KEY path (app.cline.bot -> Settings ->
