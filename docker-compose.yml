@@ -52,12 +52,17 @@ services:
       - FAILOVER_RETRY_ON_STATUSES=4xx,5xx
       - FAILOVER_MAX_ATTEMPTS=5
 
-      # Retries: 3 attempts, 5s initial backoff, circuit breaker per model
+      # Retries: 5 attempts, 10s initial backoff, circuit breaker per model
       # (Owner 2026-10-23 19:58Z: zai is very rate limited but works after a
       # few retries — same-model RETRY must absorb 429 before FAILOVER
       # sweeps to the next leg; backoff grows per attempt)
-      - RETRY_MAX_RETRIES=3
-      - RETRY_INITIAL_BACKOFF=5s
+      # Owner 2026-11-01 00:08 #hq: "ZAI needs to be properly configured in
+      # GoModel since it works after repeated retries!" — 3x5s was still too
+      # thin tonight (seats BLOCKED + Lead probe 429'd every call), so the
+      # same-model retry budget is widened to 5 attempts x 10s initial
+      # backoff; 429s must be absorbed here, not surfaced to seats.
+      - RETRY_MAX_RETRIES=5
+      - RETRY_INITIAL_BACKOFF=10s
       - CIRCUIT_BREAKER_SCOPE=model
 
       # A provider leg that sends no headers in 30s is cut and failover moves
