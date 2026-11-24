@@ -83,6 +83,18 @@ from agents import (
     sync_minimax,
     MINIMAX_PROVIDER_ID,
     build_minimax_entry,
+    # cline
+    sync_cline,
+    CLINE_PROVIDER_ID,
+    build_cline_entry,
+    # kilo code
+    sync_kilocode,
+    KILOCODE_PROVIDER_ID,
+    build_kilocode_entry,
+    # devin
+    sync_devin,
+    build_devin_models,
+    DEVIN_MODELS_FILE_ENV,
     # registry
     run_agents,
 )
@@ -3190,6 +3202,169 @@ class TestQoderSync:
         assert not (tmp_path / "dotfiles" / ".qoder" / "settings.json").exists()
 
 
+class TestClineSync:
+    """Cline uses a Cline-schema providers.json; we own one key, keep the rest."""
+
+    def _existing(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "version": 1,
+            "lastUsedProvider": "cline",
+            "modes": {},
+            "providers": {"cline": {"settings": {
+                "provider": "cline", "auth": {"accessToken": "workos:xxx"},
+                "model": "some-cline-model"}}},
+        }, indent=2))
+        return path
+
+    def test_merges_and_preserves_user_provider(self, gomodel_config, tmp_path,
+                                                monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / ".cline" / "data" / "settings" / "providers.json")
+        sync_cline(gomodel_config, out, {})
+
+        data = json.loads(out.read_text())
+        assert "cline" in data["providers"]            # user's OAuth entry survives
+        assert data["lastUsedProvider"] == "cline"     # their choice survives
+        entry = data["providers"][CLINE_PROVIDER_ID]["settings"]
+        assert entry["provider"] == "gomodel"
+        assert entry["baseUrl"] == "http://localhost:8080/v1"
+        assert entry["apiKey"] == "gm-key"
+        assert entry["model"] == "free"
+        assert entry["protocol"] == "openai-chat"
+        assert entry["client"] == "openai-compatible"
+        assert entry["modelCatalog"]["url"] == "http://localhost:8080/v1/models"
+        assert data["providers"][CLINE_PROVIDER_ID]["tokenSource"] == "manual"
+
+    def test_stale_gateway_entry_replaced_not_duplicated(self, gomodel_config,
+                                                         tmp_path, monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / "providers.json")
+        data = json.loads(out.read_text())
+        data["providers"]["old"] = {"settings": {"baseUrl": "http://localhost:8080/v1"}}
+        out.write_text(json.dumps(data))
+        sync_cline(gomodel_config, out, {})
+        providers = json.loads(out.read_text())["providers"]
+        assert "old" not in providers
+        assert CLINE_PROVIDER_ID in providers
+
+    def test_unparseable_is_backed_up_and_refused(self, gomodel_config, tmp_path,
+                                                  monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / "providers.json")
+        original = '{"providers": {'
+        out.write_text(original)
+        with pytest.raises(RuntimeError, match="does not parse"):
+            sync_cline(gomodel_config, out, {})
+        assert out.read_text() == original
+        assert len(list(tmp_path.glob("providers.json.bak.*"))) == 1
+
+    def test_dry_run_writes_nothing(self, gomodel_config, tmp_path, monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / "providers.json")
+        before = out.read_text()
+        result = sync_cline(gomodel_config, out, {}, dry_run=True)
+        assert "[DRY RUN]" in result
+        assert out.read_text() == before
+
+
+class TestKilocodeSync:
+    """Kilo Code uses an OpenCode-style provider map in kilo.json."""
+
+    def _existing(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "$schema": "https://app.kilo.ai/config.json",
+            "model": "my-provider/my-model",
+            "provider": {"my-provider": {"options": {"baseURL": "https://x/v1"},
+                                         "models": {"my-model": {"name": "M"}}}},
+        }, indent=2))
+        return path
+
+    def test_merges_and_preserves_user_settings(self, gomodel_config, tmp_path,
+                                                monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / ".config" / "kilo" / "kilo.json")
+        sync_kilocode(gomodel_config, out, {})
+
+        data = json.loads(out.read_text())
+        assert "my-provider" in data["provider"]        # user's provider survives
+        assert data["model"] == "my-provider/my-model"  # their choice survives
+        entry = data["provider"][KILOCODE_PROVIDER_ID]
+        assert entry["options"]["baseURL"] == "http://localhost:8080/v1"
+        assert entry["options"]["apiKey"] == "gm-key"
+        assert set(entry["models"]) == {"groq/m1", "free"}
+        assert entry["models"]["groq/m1"]["limit"] == {"context": 16384, "output": 4096}
+        assert entry["models"]["free"]["limit"] == {"context": 128000, "output": 16384}
+
+    def test_default_model_only_when_absent(self, gomodel_config, tmp_path,
+                                            monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = tmp_path / "kilo.json"                    # no existing file
+        sync_kilocode(gomodel_config, out, {})
+        assert json.loads(out.read_text())["model"] == "gomodel/free"
+
+    def test_stale_gateway_entry_replaced_not_duplicated(self, gomodel_config,
+                                                         tmp_path, monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / "kilo.json")
+        data = json.loads(out.read_text())
+        data["provider"]["old"] = {"options": {"baseURL": "http://localhost:8080/v1"}}
+        out.write_text(json.dumps(data))
+        sync_kilocode(gomodel_config, out, {})
+        providers = json.loads(out.read_text())["provider"]
+        assert "old" not in providers
+        assert KILOCODE_PROVIDER_ID in providers
+
+    def test_unparseable_is_backed_up_and_refused(self, gomodel_config, tmp_path,
+                                                  monkeypatch):
+        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
+        out = self._existing(tmp_path / "kilo.json")
+        original = '{"provider": {'
+        out.write_text(original)
+        with pytest.raises(RuntimeError, match="does not parse"):
+            sync_kilocode(gomodel_config, out, {})
+        assert out.read_text() == original
+        assert len(list(tmp_path.glob("kilo.json.bak.*"))) == 1
+
+
+class TestDevinSync:
+    """Devin air-gapped models.json (schema v0) — key by env NAME, never literal."""
+
+    def test_build_shape_matches_strict_v0_schema(self, gomodel_config):
+        data = build_devin_models(gomodel_config, ["groq/m1", "free", "multimodal"])
+        assert data["schema_version"] == 0
+        assert len(data["models"]) == 3
+        first = data["models"][0]
+        assert first["name"] == "groq/m1"
+        assert first["base_url"] == "http://localhost:8080/v1"
+        assert first["api_key"] == {"env": "GOMODEL_MASTER_KEY"}
+        assert first["api"] == "chat_completions"
+        assert first["max_context_tokens"] == 16384      # groq cap
+        assert first["default"] is True
+        assert "api_key_value" not in first               # no inline key
+        assert all("env" in m["api_key"] for m in data["models"])
+        assert sum(1 for m in data["models"] if m.get("default")) == 1
+        free = data["models"][1]
+        assert free["max_context_tokens"] == 128000
+        mm = data["models"][2]
+        assert "vision" in mm["capabilities"]
+
+    def test_writes_file_with_no_literal_key(self, gomodel_config, tmp_path):
+        out = tmp_path / ".config" / "devin" / "models.json"
+        result = sync_devin(gomodel_config, out, {})
+        assert out.exists() and "(2 models" in result
+        raw = out.read_text()
+        assert "GOMODEL_MASTER_KEY" in raw          # env name present
+        assert "gm-key" not in raw                  # no literal key anywhere
+        assert json.loads(raw)["schema_version"] == 0
+
+    def test_dry_run_writes_nothing(self, gomodel_config, tmp_path):
+        out = tmp_path / "models.json"
+        result = sync_devin(gomodel_config, out, {}, dry_run=True)
+        assert "[DRY RUN]" in result and not out.exists()
+
+
 class TestDotfilesRedirect:
     def test_global_redirect_by_default(self, gomodel_config, tmp_path, monkeypatch):
         """DOTFILES_DIR set → agents write DOTFILES_DIR/.config/<rel> (plus the
@@ -4559,6 +4734,39 @@ class TestSyncMinimaxCode:
         from sync_config import AGENTS
         assert AGENTS["minimax"].get("dotfiles") is False
 
+
+class TestClineAndKilocodeRegistration:
+    """Both new agents are registered and keep their literal keys out of git."""
+
+    def test_both_registered_with_default_outputs(self):
+        from agents import AGENT_SYNCERS, agent_default_output
+        assert "cline" in AGENT_SYNCERS
+        assert "kilocode" in AGENT_SYNCERS
+        assert str(agent_default_output("cline")).endswith(
+            ".cline/data/settings/providers.json")
+        assert str(agent_default_output("kilocode")).endswith(".config/kilo/kilo.json")
+
+    def test_both_opt_out_of_dotfiles(self):
+        from sync_config import AGENTS
+        assert AGENTS["cline"].get("dotfiles") is False
+        assert AGENTS["kilocode"].get("dotfiles") is False
+
+    def test_both_build_entries_point_at_the_gateway(self):
+        entry_c = build_cline_entry(["free"], "gm-key")
+        entry_k = build_kilocode_entry(["free"], "gm-key")
+        assert entry_c["baseUrl"] == "http://localhost:8080/v1"
+        assert entry_c["modelCatalog"]["url"] == "http://localhost:8080/v1/models"
+        assert entry_k["options"]["apiKey"] == "gm-key"
+        assert entry_k["options"]["baseURL"] == "http://localhost:8080/v1"
+
+    def test_devin_registered_uses_env_name_so_dotfiles_is_safe(self):
+        from agents import AGENT_SYNCERS, agent_default_output
+        from sync_config import AGENTS
+        assert "devin" in AGENT_SYNCERS
+        assert str(agent_default_output("devin")).endswith(".config/devin/models.json")
+        # No literal key is written, so the dotfiles copy carries no secret.
+        assert DEVIN_MODELS_FILE_ENV == "DEVIN_MODELS_FILE"
+        assert AGENTS["devin"].get("dotfiles") is not False
 
 
 class TestGooseModelNamesOnly:

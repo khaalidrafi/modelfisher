@@ -521,6 +521,17 @@ AGENTS = {
     # also holds permissionMode, defaultModelVariant and the user's own signed-in
     # `minimax` provider — only the `gomodel` provider key is ours.
     "minimax": {"dotfiles": False},
+    # Cline and Kilo Code both write the gateway key LITERALLY into their configs
+    # (no {env:VAR} indirection in Cline's schema; Kilo's global config does
+    # support it, but we keep the shape uniform). Opt out of $DOTFILES so a live
+    # key never lands in the git repo.
+    "cline": {"dotfiles": False},
+    "kilocode": {"dotfiles": False},
+    # Devin writes an air-gapped models.json that points at the gateway. The key
+    # is by ENV NAME (GOMODEL_MASTER_KEY), never a literal, so the dotfiles copy
+    # is safe. NOTE: the regular Devin CLI ignores this file — it only takes
+    # effect in the air-gapped build with DEVIN_MODELS_FILE set to its path.
+    "devin": {},
 }
 
 # --------------------------------------------------------------------------- #

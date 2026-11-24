@@ -74,6 +74,24 @@ QODER_OUTPUT = Path("~/.qoder/settings.json")
 # MiniMax Code (the `mcode` CLI) keeps its providers inside one config.yaml.
 MINIMAX_OUTPUT = Path("~/.minimax/config.yaml")
 
+# Cline (CLI + IDE) keeps its providers in a Cline-schema JSON file. The key
+# env can be a literal apiKey (there is no {env:VAR} indirection in that schema),
+# so it opts out of the $DOTFILES dual-write — see the qoder note below.
+CLINE_OUTPUT = Path("~/.cline/data/settings/providers.json")
+
+# Kilo Code (a Cline fork) keeps its providers in kilo.json. It is an
+# OpenCode-style `provider` map; the gateway key is written literally, so it
+# opts out of $DOTFILES like qoder/minimax do.
+KILOCODE_OUTPUT = Path("~/.config/kilo/kilo.json")
+
+# Devin's ONLY documented route to an OpenAI-compatible endpoint is the
+# air-gapped models.json (schema v0). The regular CLI (3000.11.228 here) has no
+# custom-provider mechanism — its models come from its own backend — so this
+# file is inert unless you use the air-gapped build with DEVIN_MODELS_FILE set
+# to this path. The key is referenced by ENV NAME, never written literally, so
+# this one is safe to dual-write into $DOTFILES.
+DEVIN_MODELS_OUTPUT = Path("~/.config/devin/models.json")
+
 GOOSE_PROVIDER_NAME = "gomodel"
 GOOSE_DISPLAY_NAME = "GoModel"
 GOOSE_BASE_URL = "http://localhost:8080/v1/chat/completions"
@@ -1011,6 +1029,250 @@ def sync_minimax(config: dict, output_path: Path,
 
 
 # --------------------------------------------------------------------------- #
+# Cline (CLI + IDE)
+# --------------------------------------------------------------------------- #
+
+# The provider id we own inside Cline's providers.json. "gomodel" is ours; the
+# user's built-in "cline" (OAuth) entry and any others are left untouched.
+CLINE_PROVIDER_ID = "gomodel"
+
+
+def build_cline_entry(models: List[str], key: str) -> Dict[str, Any]:
+    """One Cline-schema provider entry for the gateway.
+
+    Shape from Cline's own schema (sdk/packages/core ProviderSettingsSchema):
+    a `settings` object with provider/apiKey/baseUrl/model/protocol/client
+    plus a modelCatalog pointing at the gateway's OpenAI-compatible /v1/models
+    so Cline auto-discovers every model rather than a hand-maintained list.
+    """
+    return {
+        "provider": CLINE_PROVIDER_ID,
+        "apiKey": key,
+        "baseUrl": GOMODEL_BASE_URL,
+        "model": pick_default_model(models),
+        "protocol": "openai-chat",
+        "client": "openai-compatible",
+        "maxTokens": 16384,
+        "contextWindow": 128000,
+        "capabilities": ["streaming", "tools"],
+        "modelCatalog": {"url": f"{GOMODEL_BASE_URL}/models"},
+    }
+
+
+def sync_cline(config: dict, output_path: Path,
+               options: Optional[Dict[str, Any]] = None,
+               dry_run: bool = False,
+               env_file: Optional[Path] = None) -> str:
+    """Merge the GoModel gateway into Cline's ~/.cline/data/settings/providers.json.
+
+    We own exactly one key in `providers` (CLINE_PROVIDER_ID) — the user's own
+    OAuth `cline` entry and any other provider are preserved. A file that does
+    not parse is backed up and refused, never rebuilt.
+    """
+    del options  # no cline-specific options yet
+    env_file = env_file or ENV_FILE
+
+    settings = load_json(output_path)
+    backed_up = _backup_if_unparsed(output_path, settings)
+    if backed_up:
+        raise RuntimeError(f"{output_path} does not parse — refusing to overwrite "
+                           f"a config that may hold your own providers/session "
+                           f"(kept as {backed_up.name}). Fix the JSON and re-run.")
+    if settings is None:
+        settings = {}
+    if not isinstance(settings, dict):
+        raise RuntimeError(f"{output_path} does not hold a mapping — not touching it")
+
+    models = collect_model_ids(config, "cline")
+    key = resolve_secret(GOMODEL_KEY_ENV, env_file)
+    from datetime import datetime, timezone
+    entry = {
+        "settings": build_cline_entry(models, key),
+        "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "tokenSource": "manual",
+    }
+
+    providers = settings.get("providers")
+    if not isinstance(providers, dict):
+        providers = {}
+        settings["providers"] = providers
+    # Drop a stale gateway entry from earlier runs (ours by id, or ours by URL).
+    for stale in [k for k, v in providers.items()
+                  if isinstance(v, dict)
+                  and (k == CLINE_PROVIDER_ID
+                       or (v.get("settings") or {}).get("baseUrl") == GOMODEL_BASE_URL)]:
+        del providers[stale]
+    providers[CLINE_PROVIDER_ID] = entry
+    # Point Cline at the gateway by default, but leave the choice to the user's
+    # existing lastUsedProvider if they already picked something else.
+    settings.setdefault("version", 1)
+    settings.setdefault("modes", {})
+    settings.setdefault("lastUsedProvider", CLINE_PROVIDER_ID)
+
+    if dry_run:
+        return f"[DRY RUN] would write {output_path} ({len(models)} models)"
+
+    save_json(settings, output_path)
+    if not key:
+        print(f"  ⚠️  {GOMODEL_KEY_ENV} not found in env or {env_file} — "
+              f"the gateway provider will be rejected until it is set")
+    return f"{output_path} ({len(models)} models)"
+
+
+# --------------------------------------------------------------------------- #
+# Kilo Code (CLI + IDE)
+# --------------------------------------------------------------------------- #
+
+# The provider id we own inside kilo.json. "gomodel" is ours — never "kilo",
+# which is the user's own gateway provider.
+KILOCODE_PROVIDER_ID = "gomodel"
+
+
+def build_kilocode_entry(models: List[str], key: str) -> Dict[str, Any]:
+    """One OpenCode-style provider entry for Kilo Code's kilo.json.
+
+    Model ids are a MAP keyed by id (Kilo looks them up there). The gateway key
+    is written literally because this config opts out of $DOTFILES (a git repo).
+    """
+    def get_limits(m: str) -> Dict[str, int]:
+        if m.startswith("groq/") or "groq/" in m:
+            return {"context": 16384, "output": 4096}
+        return {"context": 128000, "output": 16384}
+
+    return {
+        "name": GOOSE_DISPLAY_NAME,
+        "options": {"apiKey": key, "baseURL": GOMODEL_BASE_URL},
+        "models": {
+            m: {
+                "name": m,
+                "tool_call": True,
+                "attachment": True,
+                "limit": get_limits(m),
+            }
+            for m in models
+        },
+    }
+
+
+def sync_kilocode(config: dict, output_path: Path,
+                  options: Optional[Dict[str, Any]] = None,
+                  dry_run: bool = False,
+                  env_file: Optional[Path] = None) -> str:
+    """Merge the GoModel gateway into Kilo Code's ~/.config/kilo/kilo.json.
+
+    We own exactly one key in `provider` (KILOCODE_PROVIDER_ID); the user's own
+    providers and settings survive. An unparseable file is backed up and refused.
+    """
+    del options  # no kilocode-specific options yet
+    env_file = env_file or ENV_FILE
+
+    settings = load_json(output_path)
+    backed_up = _backup_if_unparsed(output_path, settings)
+    if backed_up:
+        raise RuntimeError(f"{output_path} does not parse — refusing to overwrite "
+                           f"a config that may hold your own providers/settings "
+                           f"(kept as {backed_up.name}). Fix the JSON and re-run.")
+    if settings is None:
+        settings = {}
+    if not isinstance(settings, dict):
+        raise RuntimeError(f"{output_path} does not hold a mapping — not touching it")
+
+    models = collect_model_ids(config, "kilocode")
+    key = resolve_secret(GOMODEL_KEY_ENV, env_file)
+    entry = build_kilocode_entry(models, key)
+
+    providers = settings.get("provider")
+    if not isinstance(providers, dict):
+        providers = {}
+        settings["provider"] = providers
+    for stale in [k for k, v in providers.items()
+                  if isinstance(v, dict)
+                  and (k == KILOCODE_PROVIDER_ID
+                       or (v.get("options") or {}).get("baseURL") == GOMODEL_BASE_URL)]:
+        del providers[stale]
+    providers[KILOCODE_PROVIDER_ID] = entry
+
+    # Default model only when absent, so a user's chosen model is not replaced.
+    settings.setdefault("model", f"{KILOCODE_PROVIDER_ID}/{pick_default_model(models)}")
+
+    if dry_run:
+        return f"[DRY RUN] would write {output_path} ({len(models)} models)"
+
+    save_json(settings, output_path)
+    if not key:
+        print(f"  ⚠️  {GOMODEL_KEY_ENV} not found in env or {env_file} — "
+              f"the gateway provider will be rejected until it is set")
+    return f"{output_path} ({len(models)} models)"
+
+
+# --------------------------------------------------------------------------- #
+# Devin (air-gapped models.json)
+# --------------------------------------------------------------------------- #
+
+DEVIN_MODELS_FILE_ENV = "DEVIN_MODELS_FILE"
+
+
+def build_devin_models(config: dict, models: List[str]) -> Dict[str, Any]:
+    """A Devin air-gapped models.json (schema v0) pointing at the gateway.
+
+    One entry per discovered model, all at the gateway's OpenAI-compatible
+    /v1 base_url with the key by env NAME (GOMODEL_MASTER_KEY) — the schema
+    forbids inline keys. Entry fields are restricted to the strict v0 schema;
+    unknown fields are rejected by `devin models validate`.
+    """
+    def limits(m: str) -> Dict[str, int]:
+        if m.startswith("groq/") or "groq/" in m:
+            return {"context": 16384, "output": 4096}
+        return {"context": 128000, "output": 16384}
+
+    def capabilities(m: str) -> List[str]:
+        caps = ["parallel_tool_calls"]
+        if m.startswith("multimodal") or m.endswith("-image") or "vision" in m.lower():
+            caps.insert(0, "vision")
+        return caps
+
+    entries = []
+    for i, m in enumerate(models):
+        lim = limits(m)
+        entry: Dict[str, Any] = {
+            "name": m,
+            "display_name": m,
+            "base_url": GOMODEL_BASE_URL,
+            "api_key": {"env": GOMODEL_KEY_ENV},
+            "api": "chat_completions",
+            "capabilities": capabilities(m),
+            "max_context_tokens": lim["context"],
+            "max_output_tokens": lim["output"],
+        }
+        if i == 0:
+            entry["default"] = True
+        entries.append(entry)
+
+    return {"schema_version": 0, "models": entries}
+
+
+def sync_devin(config: dict, output_path: Path,
+               options: Optional[Dict[str, Any]] = None,
+               dry_run: bool = False,
+               env_file: Optional[Path] = None) -> str:
+    """Write the Devin air-gapped models.json for the gateway.
+
+    NOTE: the regular Devin CLI ignores this file; it only takes effect in the
+    air-gapped build with DEVIN_MODELS_FILE pointing here. No key value is
+    written (env-name indirection only), so no dotfiles opt-out is needed.
+    """
+    del options, env_file  # key is by env name; no env_file read needed
+    models = collect_model_ids(config, "devin")
+    data = build_devin_models(config, models)
+
+    if dry_run:
+        return f"[DRY RUN] would write {output_path} ({len(models)} models; air-gapped only)"
+
+    save_json(data, output_path)
+    return f"{output_path} ({len(models)} models; air-gapped only)"
+
+
+# --------------------------------------------------------------------------- #
 # Registry
 # --------------------------------------------------------------------------- #
 
@@ -1019,6 +1281,9 @@ AGENT_SYNCERS: Dict[str, Callable[..., str]] = {
     "goose": sync_goose,
     "qoder": sync_qoder,
     "minimax": sync_minimax,
+    "cline": sync_cline,
+    "kilocode": sync_kilocode,
+    "devin": sync_devin,
 }
 
 def agent_default_output(name: str) -> Path:
@@ -1034,6 +1299,9 @@ def agent_default_output(name: str) -> Path:
         "goose": GOOSE_OUTPUT,
         "qoder": QODER_OUTPUT,
         "minimax": MINIMAX_OUTPUT,
+        "cline": CLINE_OUTPUT,
+        "kilocode": KILOCODE_OUTPUT,
+        "devin": DEVIN_MODELS_OUTPUT,
     }
     return defaults.get(name, Path(f"~/.config/{name}"))
 
