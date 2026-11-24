@@ -262,11 +262,11 @@ PROVIDERS = {
         "api_key_env": "ANTLING_API_KEY",
     },
 
-    # X Labs (XPLABS_API_KEY) — new LLM API gateway from the vault's new-key set
-    # (2026-10-27). Base URL needs confirming against the vendor.
-    "xlabs": {
-        "base_url": "https://api.xlabs.ai/v1",
-        "api_key_env": "XPLABS_API_KEY",
+    # Cline (CLINE_API_KEY) — Cline's API gateway, added from the vault's
+    # new-key set (2026-10-27). Base URL needs confirming against the vendor.
+    "cline": {
+        "base_url": "https://api.cline.bot/v1",
+        "api_key_env": "CLINE_API_KEY",
     },
 
     # ------------------------------------------------------------------ #
