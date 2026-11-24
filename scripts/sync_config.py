@@ -269,6 +269,20 @@ PROVIDERS = {
         "api_key_env": "CLINE_API_KEY",
     },
 
+    # Moonmath (MOONMATH_API_KEY) — gateway added to the vault on 2026-11-01.
+    # The vault ships its base URL as MOONMATH_BASE_URL.
+    "moonmath": {
+        "base_url": "https://zro.moonmath.ai/v1",
+    },
+
+    # ZenMux (ZENMUX_KEY) — multi-provider gateway added to the vault on
+    # 2026-11-01. Its key env is ZENMUX_KEY (not the {NAME}_API_KEY default),
+    # and the base URL is taken from vault/pipeline/pacing.json.
+    "zenmux": {
+        "base_url": "https://zenmux.ai/api/v1",
+        "api_key_env": "ZENMUX_KEY",
+    },
+
     # ------------------------------------------------------------------ #
     # Temporary campaigns: a limited-window free offer. "expires" is the LAST
     # day the offer is valid (UTC), after which the entry disappears from every
