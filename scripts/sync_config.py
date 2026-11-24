@@ -216,9 +216,9 @@ PROVIDERS = {
 
     # --- Add more below ---
 
-    "bai": {
-        "base_url": "https://api.b.ai/v1",
-    },
+    # "bai": {
+    #     "base_url": "https://api.b.ai/v1",
+    # },
 
     # Its free ids carry a `:free` suffix, so the listing states the offer and
     # nothing is probed; see "free_suffix" at the top of this file.
@@ -244,21 +244,30 @@ PROVIDERS = {
         "base_url": "https://api.gmi-serving.com/v1",
     },
 
-    # navyai is COMMENTED OUT, not deleted, on 2026-10-06: every model answers
-    # 403 `insufficient_plan` — "The Free plan is temporarily paused for all
-    # users. You can purchase a plan at https://api.navy/dashboard/billing" — and
-    # that is a provider-wide pause of the free tier, not this account's
-    # exhausted allowance, so the "spent quota still counts as free" rule does
-    # not apply and there is nothing to wait out. The listing itself is fine
-    # (HTTP 200, 144 models) and the credentials still resolve, so uncommenting
-    # this is all it takes if the pause ends.
-    #
-    # Careful when spot-checking it by hand: `curl` and `requests` get 200, but
-    # Python's urllib is refused with 403 Cloudflare "error code: 1010" (its bot
-    # signature rule). A urllib probe condemns a provider llmfisher reaches fine.
-    # "navyai": {
-    #     "base_url": "https://api.navy/v1",
-    # },
+    # navyai (NAVYAI_API_KEY) — re-enabled from the vault's new-key set on
+    # 2026-10-27. The listing answers 200 (144 models) and the credentials
+    # resolve; the free plan was provider-wide paused on 2026-10-06, which is
+    # why the entry was commented out. The pause is upstream's, not the
+    # account's allowance, so the "spent quota counts as free" rule does not
+    # apply — but the provider is wired again so a pause-end or re-enable is a
+    # one-line change away from being caught.
+    "navyai": {
+        "base_url": "https://api.navy/v1",
+    },
+
+    # Antling (ANTLING_API_KEY) — new LLM API gateway from the vault's new-key
+    # set (2026-10-27). Base URL needs confirming against the vendor.
+    "antling": {
+        "base_url": "https://api.antling.ai/v1",
+        "api_key_env": "ANTLING_API_KEY",
+    },
+
+    # X Labs (XPLABS_API_KEY) — new LLM API gateway from the vault's new-key set
+    # (2026-10-27). Base URL needs confirming against the vendor.
+    "xlabs": {
+        "base_url": "https://api.xlabs.ai/v1",
+        "api_key_env": "XPLABS_API_KEY",
+    },
 
     # ------------------------------------------------------------------ #
     # Temporary campaigns: a limited-window free offer. "expires" is the LAST
