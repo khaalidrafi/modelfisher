@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Provider domain for ModelFisher sync.
+Provider domain for LLMFisher sync.
 
 Owns everything provider-specific: auth styles, model fetching formats,
 chat filtering rules, probe quirks per GoModel provider type — plus the
@@ -27,15 +27,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 def debug_log(msg: str):
-    if os.environ.get("MODELFISHER_DEBUG") == "1":
+    if os.environ.get("LLMFISHER_DEBUG") == "1":
         print(f"  [DEBUG] {msg}", file=sys.stderr)
 
 
 import requests
 
 from sync_config import PROVIDERS
-from sync import (ensure_virtual_models, normalize_model_id, rule, C,
-                  gateway_root, container_aware_gateway_url)
+from sync import ensure_virtual_models, normalize_model_id, rule, C
 
 
 def ensure_providers(config: dict) -> dict:
@@ -851,6 +850,18 @@ def filter_image_models(provider_name: str, models: List[Dict]) -> List[Dict]:
     kept = [m for m in models if is_image_model(m)]
     if provider_name == "openrouter":
         kept = [m for m in kept if openrouter_image_is_free(m)]
+    if provider_name == "respan":
+        # Declared-not-probed is safe only where the listing price is the
+        # truth. Respan's prices lie about reachability: every route on this
+        # BYOK account answers 401 activation_required (probed 2026-10-24,
+        # 61 chat candidates, 0 working), and a generator can only be
+        # verified with a real draw — which, the moment credits or a BYOK
+        # key land on the dashboard, BILLS for the picture. 102 unprobed
+        # generators from the first sync run are exactly the hazard the
+        # kilo comment warns about, so the whole image half is refused:
+        # no Respan generator is declared until one is proven callable for
+        # free.
+        return []
     return kept
 
 
@@ -922,6 +933,37 @@ def filter_chat(provider_name: str, models: List[Dict]) -> List[Dict]:
                         continue
                 except (ValueError, TypeError):
                     pass
+        return filtered
+
+    if provider_name == "respan":
+        filtered = []
+        for m in models:
+            mid = m["id"]
+            # Respan's listing carries a numeric price table on every row
+            # ({"input_cost": 0.08, "output_cost": 0.5, ...price_unit keys}),
+            # so the cut is the same idea as openrouter's zero-priced filter
+            # with different key names. A missing/None pricing block counts
+            # as paid: default 1.0 keeps the row out unless a suffix or the
+            # kimi clause saves it.
+            pricing = m.get("pricing") or {}
+            try:
+                if (float(pricing.get("input_cost", 1)) == 0.0
+                        and float(pricing.get("output_cost", 1)) == 0.0):
+                    filtered.append(m)
+                    continue
+            except (ValueError, TypeError):
+                pass
+            # Free-suffixed ids (span-01-free, span-01-lite:free) and the
+            # Owner-directed kimi k3.1 routes (2026-10-24: "add their key to
+            # gomodel for free kimi k3.1"). The kimi rows are PAID on the
+            # listing ($2/$10 kimi-k3.1-pro) — they ride along so the probe
+            # can verify the claim against the live endpoint. Safe: the
+            # account holds no credits, so every call answers 401
+            # activation_required and nothing is billed. If credits or BYOK
+            # keys ever land on the Respan dashboard, these probes cost
+            # fractions of a cent at max_tokens=1.
+            if mid.endswith((":free", "-free")) or "kimi-k3" in mid.lower():
+                filtered.append(m)
         return filtered
 
     return models
@@ -1003,12 +1045,7 @@ IMAGE_PROBE_PROMPT = "a red square"
 # real draw); a shorter budget reports a working model as broken.
 IMAGE_DRAW_TIMEOUT = 120
 GOMODEL_KEY_ENV = "GOMODEL_MASTER_KEY"
-# There is no DEFAULT_IMAGE_GATEWAY here any more on purpose: the gateway's root
-# is not one string. `http://localhost:8080` is right on the host and refused
-# inside `docker compose run`, where the same gateway is `http://gomodel:8080`
-# (measured 2026-10-18: localhost -> [Errno 111], gomodel -> 200, /.dockerenv
-# present). sync.py's gateway_root() is the single resolver for that, so a draw
-# and a Jev judgment cannot each invent their own answer.
+DEFAULT_IMAGE_GATEWAY = "http://localhost:8080"
 
 
 def reply_image_url(reply: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
@@ -1090,7 +1127,7 @@ def error_detail(body) -> str:
                              \\"message\\":\\"No route for that URI\\"}]}"}}
 
     One read of `_extract_message` stops at the wrapper and hands back escaped
-    JSON, which is why `modelfisher image --list` printed 10 unreadable lines where
+    JSON, which is why `llmfisher image --list` printed 10 unreadable lines where
     it should have said "No route for that URI". So: read, and if what came back
     is itself an error object, read again. Bounded, because a body that recurses
     forever is a body with no sentence in it.
@@ -1218,10 +1255,7 @@ def verify_image_models(config: dict, cache: dict,
               f"no gateway to draw through. Nothing new is pooled.")
         return 0, 0
 
-    # Resolved here rather than in argparse, so a hand-typed
-    # `--image-gateway http://localhost:8080` inside a container reaches the
-    # gateway it means instead of refusing the whole probe.
-    gateway = container_aware_gateway_url(args.image_gateway or gateway_root())
+    gateway = args.image_gateway or DEFAULT_IMAGE_GATEWAY
     todo = [(n, m) for n, m in candidates
             if getattr(args, "ignore_cache", False) or image_verdict(cache, n, m) is None]
     if not todo:
@@ -1336,7 +1370,7 @@ def _probe_openai_compat(gomodel_type: str, base_url: str, api_key: str,
     for attempt in range(max_retries + 1):
         try:
             # ---------- DEBUG INFO ----------
-            if os.getenv("MODELFISHER_DEBUG") == "1":
+            if os.getenv("LLMFISHER_DEBUG") == "1":
                 # Show which endpoint we hit and the (truncated) payload.
                 try:
                     payload_str = json.dumps(payload)[:500]
@@ -1348,7 +1382,7 @@ def _probe_openai_compat(gomodel_type: str, base_url: str, api_key: str,
                 )
             # --------------------------------
             r = requests.post(url, headers=headers, json=payload, timeout=timeout)
-            if os.getenv("MODELFISHER_DEBUG") == "1":
+            if os.getenv("LLMFISHER_DEBUG") == "1":
                 # Show a snippet of the raw response for debugging.
                 body_snippet = r.text[:1000].replace("\n", " ")
                 print(
@@ -1404,7 +1438,7 @@ def _probe_gemini(base_url: str, api_key: str, model_id: str,
     for attempt in range(max_retries + 1):
         try:
             # ---------- DEBUG INFO ----------
-            if os.getenv("MODELFISHER_DEBUG") == "1":
+            if os.getenv("LLMFISHER_DEBUG") == "1":
                 # Show which endpoint we hit and the (truncated) payload.
                 try:
                     payload_str = json.dumps(payload)[:500]
@@ -1416,7 +1450,7 @@ def _probe_gemini(base_url: str, api_key: str, model_id: str,
                 )
             # --------------------------------
             r = requests.post(url, headers=headers, json=payload, timeout=max(timeout, 90))
-            if os.getenv("MODELFISHER_DEBUG") == "1":
+            if os.getenv("LLMFISHER_DEBUG") == "1":
                 # Show a snippet of the raw response for debugging.
                 body_snippet = r.text[:1000].replace("\n", " ")
                 print(
@@ -1565,26 +1599,6 @@ def _extract_message(data) -> str:
         # Fallback
         return json.dumps(data)
     return str(data)
-
-
-def fetch_failure_reason(exc: Exception) -> str:
-    """What the provider itself said, when a failed listing fetch said anything.
-
-    A status code names a category; the body names the fix. Measured 2026-10-19:
-    Zen's answer to the listing call was `{"error":{"code":"api_key_expired",
-    "message":"This API key has expired. Create a new API key in OpenCode
-    Console…"}}`, and printing only "Auth failed: HTTP 401" sent the reader to
-    .env for a key that was there all along. So both fetch paths print this line
-    under the failure, and a transport error with no body prints nothing — this
-    helper never invents a reason.
-    """
-    resp = getattr(exc, "response", None)
-    if resp is None:
-        return ""
-    try:
-        return _extract_message(resp.json())
-    except Exception:
-        return (getattr(resp, "text", "") or "").strip()
 
 
 # --------------------------------------------------------------------------- #
@@ -1899,9 +1913,6 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
                                       timeout=args.timeout)
         except Exception as e:
             print(f"  ❌ Failed to fetch models: {e}")
-            reason = fetch_failure_reason(e)
-            if reason:
-                print(f"     {reason}")
             return 0, 0, 0, []
 
         # A listing that states its own offer is cut here, in one place, so a
@@ -2088,9 +2099,13 @@ def sync_provider(name: str, prov: Dict[str, Any], config: dict, cache: dict,
                 continue
             
             print(f"  ❌ Failed to fetch models: HTTP {status}")
-            reason = fetch_failure_reason(e)
-            if reason:
-                print(f"     {reason}")
+            if e.response is not None:
+                try:
+                    err_data = e.response.json()
+                    msg = _extract_message(err_data)
+                except Exception:
+                    msg = e.response.text
+                print(f"     {msg}")
             return 0, 0, 0, []
         except requests.exceptions.RequestException as e:
             if attempt < args.retries:
@@ -2762,7 +2777,7 @@ def build_image_vms(config: dict, cache: dict) -> int:
     A pool name that belongs to a DECLARED PROVIDER is never written. `gmi`'s
     sibling would be `gmi-image`, and `sync_config.py` really does declare a
     `gmi-image` media provider, so the pool would either clobber that provider's
-    own chat VM or hijack the name `modelfisher image --target gmi-image` — which
+    own chat VM or hijack the name `llmfisher image --target gmi-image` — which
     is the passthrough the campaign needs, because the images endpoint cannot
     reach it. A provider's declared name wins; its generators stay reachable as
     `gmi/<model>` and inside `free-image`, and the skip is printed, not silent.

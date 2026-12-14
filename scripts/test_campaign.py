@@ -190,7 +190,7 @@ def test_a_jev_provider_is_declared_without_ever_being_probed_or_pooled(monkeypa
     that pair, and a `models` key keeps the whole thing offline.
 
     The entry is written out here rather than read from sync_config.py, because this
-    account has no OpenRouter subscription and modelfisher's Jev key goes straight to
+    account has no OpenRouter subscription and llmfisher's Jev key goes straight to
     api.typesafe.ai — that route needs no gateway provider at all. What a GoModel v0.1.98+
     operator adds is exactly this shape, with TypeSafe's own `ts-…` key in the gateway's
     environment under the name the entry picks.
@@ -370,22 +370,7 @@ def test_ollama_cloud_asks_for_the_key_env_the_convention_gives():
         "let the {NAME_UPPER}_API_KEY convention name this one"
     resolved = resolve_provider("ollama-cloud", entry, {})
     assert resolved["key_env"] == "OLLAMA_CLOUD_API_KEY"
-    assert resolved["gomodel_type"] == "openai"
-
-
-def test_ollama_cloud_is_declared_openai_not_ollama():
-    """`type: ollama` makes GoModel enrich the provider with its NATIVE
-    /api/show, once per model, sequentially, inside one hardcoded 30 s
-    deadline (deployed commit 0866628: ollama.go:206/:211 +
-    registry_init.go:687/:728). Measured on this account: two bursts of
-    `context deadline exceeded` WARN lines in the gateway log at
-    09:30:13Z and 09:30:45Z, re-paid on every reload. `type: openai` costs
-    the gateway one /v1/models list and one /v1/chat/completions forward —
-    which is all modelfisher ever used from this provider anyway (our own
-    fetch_models/probe path is identical for the two types). So this is a
-    cost decision pinned as data, not a label preference."""
-    assert PROVIDERS["ollama-cloud"]["type"] == "openai"
-    assert PROVIDERS["ollama-cloud"]["base_url"] == "https://ollama.com/v1"
+    assert resolved["gomodel_type"] == "ollama"
 
 
 def test_gmi_image_resolves_only_while_the_campaign_runs(monkeypatch):

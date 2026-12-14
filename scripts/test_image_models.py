@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for image-generation model detection and the `-image` model pools.
 
-Until this feature modelfisher only ever caught *chat* models, and a generation
+Until this feature llmfisher only ever caught *chat* models, and a generation
 model was reachable solely by hand-declaring a whole media provider (`gmi-image`)
 and calling it through GoModel's passthrough. Providers now report generation
 models in their ordinary listings — Gemini's `gemini-3-pro-image`, Cloudflare's
@@ -17,7 +17,7 @@ Three rules, all of them the user's, hold this together:
    GoModel does not enforce this for us — its docs are explicit that "modes and
    categories drive dashboard grouping only — routing never blocks on them", so
    `/v1/chat/completions` will happily forward an image model. The only guard is
-   the one modelfisher builds.
+   the one llmfisher builds.
 3. **Free means free for the image too.** This is a free-tier fisher; a model
    with a non-zero image price must not be caught, or one draw through a VM
    would bill the account.
@@ -501,7 +501,7 @@ def test_a_pool_never_takes_a_declared_providers_own_name():
     """The collision `sync_config.py` actually ships: a provider `gmi` serving a
     generator wants the sibling `gmi-image`, and `gmi-image` is already a
     declared media provider — the name a person types for the passthrough
-    (`modelfisher image --target gmi-image`). The images endpoint cannot reach that
+    (`llmfisher image --target gmi-image`). The images endpoint cannot reach that
     provider at all (its base_url is its own job queue), so a pool wearing the
     name would be a route that always fails. The provider wins; the generators
     stay reachable inside `free-image`, and the skip is printed."""
@@ -872,7 +872,7 @@ def test_a_reference_is_sent_as_an_openai_input_reference(tmp_path, monkeypatch)
 
 def test_the_default_target_prefers_an_image_pool_over_a_media_provider():
     """The point of the feature: with detected generators configured, a bare
-    `modelfisher image "…"` uses the real endpoint, not the beta passthrough."""
+    `llmfisher image "…"` uses the real endpoint, not the beta passthrough."""
     kind, name = img_mod.choose_target(SimpleNamespace(target=None, provider=None,
                                                       model=None),
                                        *choose_args())
@@ -1252,7 +1252,7 @@ class TestImageVerificationGate:
 
         Measured 2026-10-09: GoModel forwards a provider's error as the `message`
         *string* of its own error object, so the sentence is two layers down. A
-        single read lands on the wrapper, which is why `modelfisher image --list`
+        single read lands on the wrapper, which is why `llmfisher image --list`
         first printed 10 lines of escaped JSON where it should have said
         "No route for that URI". A body with no message to find is kept whole
         rather than turned into "{}".
@@ -1394,19 +1394,6 @@ class TestImageVerificationGate:
             "gemini/gemini-3-pro-image",
             "cloudflare/@cf/black-forest-labs/nano-banana"])
 
-    def test_a_loopback_gateway_is_resolved_for_the_environment_that_runs(self, monkeypatch):
-        """The measured mistake, in the phase that spent real quota because of it:
-        `--image-gateway http://localhost:8080` inside `docker compose run` refuses
-        the connection, so every draw "fails" without any model being asked."""
-        calls = patch_post(monkeypatch, [Post({"data": [{"url": "u"}]})])
-        monkeypatch.setattr("sync.in_container", lambda: True)
-        args = SimpleNamespace(probe_images=True, delay=0, dry_run=False,
-                               image_gateway="http://localhost:8080", image_key="k",
-                               timeout=30, cache_file=Path("/tmp/no-cache.json"))
-        attempted, _ = p.verify_image_models(drawn_config(), empty_cache(), args)
-        assert attempted and all(c["url"].startswith("http://gomodel:8080")
-                                 for c in calls)
-
     def test_a_provider_excluded_from_every_pool_is_never_drawn(self, monkeypatch):
         """A media provider (gmi-image) lives on the passthrough; drawing it here
         would test the wrong route and cost a real generation for nothing."""
@@ -1480,35 +1467,3 @@ def test_list_names_the_generators_that_have_never_drawn(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "never drawn" in out and "--probe-images" in out
     assert "gemini/gemini-3-pro-image" in out
-
-
-# --------------------------------------------------------------------------- #
-# Which gateway a CLI run points at — the same localhost/gomodel split measured
-# 2026-10-18: inside `docker compose run` the gateway answers to the service
-# name, and `localhost:8080` (the value every client config correctly uses) is
-# refused. AGENTS.md used to tell the reader to pass `--gateway` by hand.
-# --------------------------------------------------------------------------- #
-
-class TestImageCLIGateway:
-
-    def test_a_container_run_needs_no_gateway_flag(self, monkeypatch):
-        monkeypatch.setattr("sync.in_container", lambda: True)
-        monkeypatch.delenv("GOMODEL_BASE_URL", raising=False)
-        assert img_mod.parse_args(["--list"]).gateway == "http://gomodel:8080"
-
-    def test_a_hand_typed_loopback_gateway_is_made_reachable_too(self, monkeypatch):
-        monkeypatch.setattr("sync.in_container", lambda: True)
-        args = img_mod.parse_args(["--gateway", "http://localhost:8080", "--list"])
-        assert args.gateway == "http://gomodel:8080"
-
-    def test_on_the_host_the_default_stays_localhost(self, monkeypatch):
-        """The swap is a container fact, not a preference: a host run must keep the
-        address its own gateway listens on."""
-        monkeypatch.setattr("sync.in_container", lambda: False)
-        monkeypatch.delenv("GOMODEL_BASE_URL", raising=False)
-        assert img_mod.parse_args(["--list"]).gateway == "http://localhost:8080"
-
-    def test_an_explicit_base_url_env_is_respected_in_both_directions(self, monkeypatch):
-        monkeypatch.setattr("sync.in_container", lambda: False)
-        monkeypatch.setenv("GOMODEL_BASE_URL", "https://gw.enterpilot.io")
-        assert img_mod.parse_args(["--list"]).gateway == "https://gw.enterpilot.io"

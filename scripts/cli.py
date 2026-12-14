@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-modelfisher CLI dispatcher.
+llmfisher CLI dispatcher.
 
 Entry points (pyproject [project.scripts]):
-  modelfisher [sync|agents|benchmarks] [args...]   # multi-command
+  llmfisher [sync|agents|benchmarks] [args...]   # multi-command
   sync [args...]                                 # full sync
   agents [args...]                               # agent config sync
   benchmarks [args...]                           # benchmark sync
@@ -29,13 +29,13 @@ COMMANDS = {
     "discover-login": "discovery",
 }
 
-# Shorthand: `modelfisher discover [args]` == `modelfisher sync --discover [args]`.
+# Shorthand: `llmfisher discover [args]` == `llmfisher sync --discover [args]`.
 # The AI layer is opt-in, so it gets its own verb rather than a default.
 ALIASES = {
     "discover": ("sync", ["--discover"]),
 }
 
-USAGE = """usage: modelfisher <command> [args...]
+USAGE = """usage: llmfisher <command> [args...]
 
 commands:
   sync        full sync (providers + cross-provider VMs + benchmarks + agents)
@@ -48,12 +48,12 @@ commands:
   image       generate an image with a campaign media model (e.g. Hy Image),
               through the gateway's passthrough route
   discover-login
-              open a sign-in page in modelfisher's OWN browser profile, once, so
+              open a sign-in page in llmfisher's OWN browser profile, once, so
               discovery can read freebies that sit behind a login (opt-in; the
               default sync never touches a browser identity)
 
-run 'modelfisher <command> --help' for per-command options.
-`uv run modelfisher <command>`, `uv run <command>` and the standalone
+run 'llmfisher <command> --help' for per-command options.
+`uv run llmfisher <command>`, `uv run <command>` and the standalone
 `uv run python scripts/<module>.py` all work.
 """
 
@@ -75,7 +75,7 @@ def main() -> None:
         print(f"Unknown command: {command}\n")
         print(USAGE)
         sys.exit(1)
-    sys.argv = [f"modelfisher {command}"] + extra + argv[1:]
+    sys.argv = [f"llmfisher {command}"] + extra + argv[1:]
     _run(COMMANDS[command])
 
 
@@ -85,7 +85,7 @@ def sync_main() -> None:
 
 
 def discover_main() -> None:
-    """`modelfisher discover` / `uv run discover`: sync plus the optional AI pass."""
+    """`llmfisher discover` / `uv run discover`: sync plus the optional AI pass."""
     sys.argv = ["sync", "--discover"] + sys.argv[1:]
     _run("sync")
 
@@ -101,13 +101,13 @@ def benchmarks_main() -> None:
 
 
 def image_main() -> None:
-    """`modelfisher image` / `uv run image`: one-shot image generation."""
+    """`llmfisher image` / `uv run image`: one-shot image generation."""
     sys.argv = ["image"] + sys.argv[1:]
     _run("images")
 
 
 def discover_login_main() -> None:
-    """`modelfisher discover-login` / `uv run discover-login`: one-time sign-in."""
+    """`llmfisher discover-login` / `uv run discover-login`: one-time sign-in."""
     sys.argv = ["discover-login"] + sys.argv[1:]
     _run("discovery")
 

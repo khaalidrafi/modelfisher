@@ -22,12 +22,12 @@ Everything is read out of the two files that already hold the truth:
 expiry. Nothing here has to change when a new free image model is caught.
 
 Examples:
-  uv run modelfisher image --list
-  uv run modelfisher image "a lighthouse at dawn, watercolour"
-  uv run modelfisher image --target free-image "..."
-  uv run modelfisher image --target gemini --size 1024x1536 "..."
-  uv run modelfisher image --target gmi-image "..."             # the passthrough
-  uv run modelfisher image --direct --target gmi-image "..."    # skip the gateway
+  uv run llmfisher image --list
+  uv run llmfisher image "a lighthouse at dawn, watercolour"
+  uv run llmfisher image --target free-image "..."
+  uv run llmfisher image --target gemini --size 1024x1536 "..."
+  uv run llmfisher image --target gmi-image "..."             # the passthrough
+  uv run llmfisher image --direct --target gmi-image "..."    # skip the gateway
 """
 
 from __future__ import annotations
@@ -61,12 +61,13 @@ from providers import (  # noqa: E402
     resolve_all_providers,
     verdict_message,
 )
-from sync import (DEFAULT_CACHE, DEFAULT_CONFIG, load_config, gateway_root,  # noqa: E402
-                  container_aware_gateway_url)
+from sync import DEFAULT_CACHE, DEFAULT_CONFIG, load_config  # noqa: E402
 
 # GMI's requestqueue reports these; anything else is treated as still running.
 TERMINAL_OK = "success"
 TERMINAL_BAD = {"failed", "cancelled"}
+
+DEFAULT_GATEWAY = os.environ.get("GOMODEL_BASE_URL", "http://localhost:8080")
 
 
 def media_providers() -> Dict[str, Dict[str, Any]]:
@@ -148,7 +149,7 @@ def unproven_hint(config: Dict[str, Any], cache: dict, name: str) -> str:
     """
     reason = unproven_reasons(config, cache).get(name)
     return "" if reason is None else f"\n  {name} — {reason}. Re-ask with " \
-                                     f"`modelfisher sync --probe-images --ignore-cache`."
+                                     f"`llmfisher sync --probe-images --ignore-cache`."
 
 
 def choose_target(args: argparse.Namespace, config: Dict[str, Any],
@@ -183,7 +184,7 @@ def choose_target(args: argparse.Namespace, config: Dict[str, Any],
             return "model", name
         if media:
             return "media", sorted(media)[0]
-        raise SystemExit('error: nothing to draw with. Run `modelfisher sync` to catch '
+        raise SystemExit('error: nothing to draw with. Run `llmfisher sync` to catch '
                          'image models, or add a media provider to sync_config.py '
                          'with "media": True.')
 
@@ -221,7 +222,7 @@ def choose_target(args: argparse.Namespace, config: Dict[str, Any],
                      f"media providers: {', '.join(sorted(media)) or 'none'}."
                      + (f"\n  {len(unproven)} declared generator(s) hold no pool because "
                         f"none of them drew a picture through this gateway — "
-                        f"`modelfisher image --list` prints what each one answered."
+                        f"`llmfisher image --list` prints what each one answered."
                         if unproven else ""))
 
 
@@ -353,7 +354,7 @@ def draw_through_gateway(target: str, prompt: str, *, gateway: str, timeout: int
     url, b64 = reply_image_url(reply or {})
     if not url and not b64:
         raise SystemExit(f"error: reply had no image: {json.dumps(reply)[:400]}")
-    dest = target_path(out or f"modelfisher-image-{int(time.time())}.png")
+    dest = target_path(out or f"llmfisher-image-{int(time.time())}.png")
     if b64:
         # Inline bytes are written straight out: a gateway may hand back a
         # data URL that is only valid for this response.
@@ -487,7 +488,7 @@ def pick_model(prov: Dict[str, Any], args: argparse.Namespace) -> str:
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        prog="modelfisher image",
+        prog="llmfisher image",
         description=__doc__.splitlines()[0],
         epilog=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -508,22 +509,14 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    help="reference image URL, repeatable; both routes send a URL "
                         "the provider fetches (a local file needs /v1/images/edits)")
     p.add_argument("--out", help="output file (default: <target>-<timestamp>.png)")
-    p.add_argument("--gateway", default=None,
-                   help="GoModel base URL. Default: $GOMODEL_BASE_URL, else "
-                        "http://localhost:8080 on the host and http://gomodel:8080 "
-                        "inside `docker compose run`, where localhost is refused")
+    p.add_argument("--gateway", default=DEFAULT_GATEWAY,
+                   help=f"GoModel base URL (default: $GOMODEL_BASE_URL or {DEFAULT_GATEWAY})")
     p.add_argument("--direct", action="store_true",
                    help="call a media provider straight instead of through the gateway")
     p.add_argument("--timeout", type=int, default=180,
                    help="seconds to wait for the generation (default: 180)")
     p.add_argument("--json", action="store_true", help="print the raw reply too")
     args = p.parse_args(argv)
-    # Resolved at parse time, not at import: which root is reachable depends on
-    # the environment the command runs in, and a hand-typed
-    # `--gateway http://localhost:8080` inside a container means the gateway on
-    # this machine, so it gets the same treatment as the default rather than a
-    # refused connection.
-    args.gateway = container_aware_gateway_url(args.gateway or gateway_root())
     if not args.list and not args.prompt:
         p.error("a prompt is required (or use --list)")
     return args
@@ -543,7 +536,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         models = sorted(n for n, kind in targets.items() if kind == "model")
         if not pools and not models:
             print(f"  nothing pooled" if unproven else
-                  "  nothing yet — run `modelfisher sync` to catch image models")
+                  "  nothing yet — run `llmfisher sync` to catch image models")
         for name in pools:
             print(f"  pool  {name}")
         for name in models:
@@ -553,7 +546,7 @@ def main(argv: Optional[List[str]] = None) -> None:
                   f"({len(unproven)}) — what the gateway answered when asked to draw:")
             for name in sorted(unproven):
                 print(f"  {name} — {unproven[name]}")
-            print("  `modelfisher sync --probe-images` asks once per model and pools the "
+            print("  `llmfisher sync --probe-images` asks once per model and pools the "
                   "ones that answer with a picture (add --ignore-cache to re-ask one "
                   "that already refused).")
         if media:

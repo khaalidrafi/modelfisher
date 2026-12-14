@@ -1,4 +1,4 @@
-#+title: ModelFisher — session handoff
+#+title: LLMFisher — session handoff
 #+date: <2026-10-18 Sun>
 
 This file exists so a fresh agent (anywhere) can pick this project up cold.
@@ -86,7 +86,7 @@ Blocked on the campaign above; the payload-options probe was never finished.
   =Co-authored-by:= trailers (see ~/.qoder/AGENTS.md).
 - =.agent-org/= holds session transcripts that can contain LIVE KEYS —
   gitignored, never publish it. =.env= likewise.
-- Canonical run form: =docker compose run --rm modelfisher <sync-flags>=
-  (entrypoint prefixes =modelfisher sync=; keys come from =.env= via =env_file=).
+- Canonical run form: =docker compose run --rm llmfisher <sync-flags>=
+  (entrypoint prefixes =llmfisher sync=; keys come from =.env= via =env_file=).
 - Inside the container the gateway is =http://gomodel:8080=, not localhost.
 - AI-REVIEW.org documents what a human should review after AI work.

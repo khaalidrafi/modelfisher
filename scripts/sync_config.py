@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Provider and benchmark configuration for ModelFisher sync.
+Provider and benchmark configuration for LLMFisher sync.
 
 THIS IS THE ONLY FILE YOU EDIT.
 
@@ -81,25 +81,8 @@ PROVIDERS = {
     # declare OLLAMA_API_KEY, a variable nobody sets, and the cost was invisible:
     # the sync printed "OLLAMA_API_KEY not set, skipping", wrote no entry, and the
     # stale-entry purge then dropped ollama-cloud from config.yaml for good.
-    #
-    # "type": "openai", NOT "ollama" — and the reason is a cost the gateway pays
-    # on our behalf. Declared as an ollama-type provider, GoModel's registry init
-    # probes ollama's NATIVE /api/show once per model, sequentially, under one
-    # hardcoded 30 s deadline (deployed commit 0866628: ollama.go:206 ListModels
-    # loops `for i := range resp.Data` at :211; registry_init.go:687 and :728 each
-    # set context.WithTimeout(ctx, 30*time.Second)). On this account that produced
-    # the deadline-storm WARN bursts in the gateway log at both 09:30:13Z and
-    # 09:30:45Z, and every reload re-pays it. Declared as "openai" the gateway
-    # only lists /v1/models and forwards
-    # /v1/chat/completions — the same two calls modelfisher itself already makes
-    # against this base_url, so nothing we lose is something we were using.
-    # The listing/probe path here in modelfisher is identical for the two types
-    # (fetch_models special-cases only "gemini"), so this field changes ONLY the
-    # type string written to config.yaml. Proven shape on this very gateway:
-    # "cloudflare" below declares no "type", so it resolves to "openai" and is
-    # written as `type: openai` with its own base_url.
     "ollama-cloud": {
-        "type": "openai",
+        "type": "ollama",
         "base_url": "https://ollama.com/v1",
     },
 
@@ -186,6 +169,111 @@ PROVIDERS = {
         "base_url": "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
     },
 
+    # Moonmath — OpenAI-compatible aggregator (zro.moonmath.ai/v1).
+    # Owner order 2026-11-01 01:29 #hq: new API posted in #hq, key + base
+    # URL sealed in the vault (MOONMATH_API_KEY / MOONMATH_BASE_URL).
+    # Unknown vendor shape: default openai probing (listing + per-model
+    # probe) files whatever the endpoint actually serves; adjust flags
+    # (keyless / media / client_only) only on measured evidence.
+    "moonmath": {
+        "base_url": "https://zro.moonmath.ai/v1",
+    },
+
+    # Cline — the agent company's own API (OpenAI-compatible, api.cline.bot).
+    # Owner order 2026-10-22 18:16Z "add cline". The docs-read answer to the
+    # auth question is the PLAIN API KEY path (app.cline.bot -> Settings ->
+    # API Keys), not the CLI's OAuth back-and-forth: the same key configures
+    # the CLI non-interactively (`cline auth -p cline -k ... -m ...`) and
+    # drives this gateway leg, so one console action lights both bodies.
+    # BURN-TESTED 2026-10-22 ~18:47Z with the Owner's key (R-2-33): POST
+    # /api/v1/chat/completions minimax/minimax-m3.1-flash -> 200, correct
+    # content, and the billing fields THEMSELVES read zero — usage.cost = 0,
+    # usage.market_cost = 0, is_byok = false. The API leg serves M3.1 Flash
+    # at $0 as measured; the docs' "free models are only available in the
+    # Cline IDE Extension and CLI" is falsified on this account today.
+    # Hedges that remain: quota ceiling and promo duration are unknown
+    # (their free-promo doctrine says limited-time / limited-quota), so the
+    # description keeps an expiry watch.
+    # WIRE FACTS the burn test exposed (all live-measured, docs disagree):
+    # - Non-stream SUCCESS bodies are ENVELOPED: {"data": <openai body>,
+    #   "success": true}; errors come as {"error": ..., "success": false}.
+    #   The docs show a plain unwrapped body — the live gateway disagrees.
+    # - Streaming is standard OpenAI SSE (plain data: chunks) — unaffected.
+    # - max_tokens needs headroom: reasoning tokens burn first, and a 5-token
+    #   cap 500s with {"error": "empty response content"}. Keep caps >= ~64.
+    "cline": {
+        "base_url": "https://api.cline.bot/api/v1",
+        "api_key_env": "CLINE_API_KEY",
+        # aggregate_vm_excluded (R-2-33, reason updated): FREENESS is verified
+        # (usage.cost = 0 measured), but GoModel's openai parser has never
+        # parsed this provider's non-stream {"data": ...} envelope — the
+        # declared type is a gate, and the GATEWAY decides, not the docs.
+        # Stays out of the shared free/arena pools until a gateway-side
+        # non-stream call through cline/<model> proves the envelope parses.
+        # Its own <name> VM still routes. Remove the flag once verified.
+        "aggregate_vm_excluded": True,
+        "models": [
+            {"id": "minimax/minimax-m3.1-flash",
+             "description": "MiniMax M3.1 Flash via Cline — burn-tested live "
+                            "2026-10-22: 200 + correct content + usage.cost 0 "
+                            "(API leg serves it FREE, is_byok false; quota "
+                            "ceiling and promo duration unknown — EXPIRY LAW "
+                            "watch). 1M ctx, reasoning model: give max_tokens "
+                            "headroom (5-token caps 500 'empty response "
+                            "content'). Non-stream answers arrive wrapped in "
+                            "a {\"data\": ...} envelope; stream is standard "
+                            "SSE. Pricing 0/0 is now a MEASUREMENT.",
+             "metadata": {"pricing": {"currency": "USD",
+                                      "input_per_mtok": 0,
+                                      "output_per_mtok": 0}}},
+        ],
+    },
+
+    # --- Task 2-21 lanes — keyless ones removed (R-2-65) -----------------
+    # nvidia-nim / aimlapi / deepseek-official were wired 2026-10-22 but the
+    # Owner NEVER issued keys for them ("I didn't give it", 2026-10-25):
+    # zero key material in the sealed set, owner-keys stash, or local env;
+    # anonymous NIM completions answer "authorization was missing". Dead
+    # unregistered lanes are deleted on sight (NO-ACCOUNT-DEAD law). XPLabs
+    # below is the one Task 2-21 lane with a real Owner key.
+    # XPLabs (Experiential Labs) — OpenAI-compatible gateway, one base URL
+    # over a 954-model catalog (318 models LISTED for the Owner's key,
+    # probed 2026-10-22; callability is another matter: serving answers
+    # "insufficient_quota / card_required" until the Owner completes
+    # XPLabs' $1 card verification — probed live). Owner provided the xpl_
+    # key (R-2-32); it is also sealed onto both chain repos' Actions
+    # secrets. Ultra-free promo (R-2-29) covers Luna/Jev/Clef; the catalog
+    # has NO M3.1 Flash row (newest MiniMax there = minimax-m3) — verified,
+    # not just researched. DATA POLICY: clef-flash is ZDR + no-training on
+    # its experiential_cloud leg; jev-latest is NEITHER (typesafe leg) —
+    # keep secrets away from jev on this route. Key: XPLABS_API_KEY.
+    "xplabs": {
+        "base_url": "https://api.experientiallabs.ai/v1",
+        "api_key_env": "XPLABS_API_KEY",
+        # aggregate_vm_excluded (R-2-32 round-2 review): reachable is not
+        # free — nothing here is verified until the first live call, so the
+        # lane stays out of the shared free/arena pools. Remove once
+        # verified.
+        "aggregate_vm_excluded": True,
+        "models": [
+            {"id": "clef-flash",
+             "description": "Experiential Cloud Clef Flash — ultra-free "
+                            "promo (R-2-29); ZDR + no-training on its cloud "
+                            "leg. UNVERIFIED: serving blocked on the Owner's "
+                            "$1 card verification (card_required, probed "
+                            "2026-10-22)."},
+            {"id": "qwen3.8-27b",
+             "description": "Experiential's own documented free-promo test "
+                            "model at launch (their quickstart burn target); "
+                            "multi-provider waterfall. Same card_required "
+                            "block until verified."},
+            {"id": "gpt-6-luna",
+             "description": "GPT-6 Luna — ultra-free promo (R-2-29), openai "
+                            "leg, no-training true (ZDR false). Same "
+                            "card_required block until verified."},
+        ],
+    },
+
     # OpenCode Zen. Its `-free` ids are free *inside OpenCode* and free nowhere
     # else, so they are declared client_only: no gateway VM, no pool target and
     # no entry in any client's gateway block. The only route that serves them
@@ -214,11 +302,54 @@ PROVIDERS = {
         "client_agents": ["opencode"],
     },
 
+    # Ant Ling (Ant Group open platform, api.ant-ling.com/v1 — OpenAI-shape).
+    # R-2-61: Owner provided the sk-studio key ("free tokens daily" — a daily
+    # free grant on the platform). Burned LIVE direct 2026-10-24: /v1/models
+    # 200 (11 ids owned_by AntLing) + chat/completions 200 on Ling-3.0-flash
+    # with usage. aggregate_vm_excluded until a gateway-side antling/<model>
+    # call proves the parse (same rule as cline/xplabs/nvidia-nim). Reasoning
+    # models: reasoning_content burns max_tokens first (cline lesson) — give
+    # caps headroom. Chat ids declared; Ming-3.0 audio family (asr/tts) is a
+    # different modality and stays undeclared. Key: ANTLING_API_KEY.
+    "antling": {
+        "base_url": "https://api.ant-ling.com/v1",
+        "api_key_env": "ANTLING_API_KEY",
+        "aggregate_vm_excluded": True,
+        "models": [
+            {"id": "Ling-3.0-flash",
+             "description": "Ant Ling 3.0 Flash — burn-tested live direct "
+                            "2026-10-24: chat/completions 200 + usage; "
+                            "reasoning model (reasoning_content burns "
+                            "max_tokens first — give caps headroom). Daily "
+                            "free grant per Owner; grant size/duration "
+                            "undated — EXPIRY LAW watch."},
+            {"id": "Ling-3.1-flash",
+             "description": "Ant Ling newest flash tier (560B total / 25B "
+                            "active per public listings). Daily free grant; "
+                            "unprobed."},
+            {"id": "Ling-3.0-flash-VL",
+             "description": "Ant Ling 3.0 Flash vision leg (image input). "
+                            "Daily free grant; unprobed."},
+            {"id": "Ling-3.0-tiny",
+             "description": "Ant Ling 3.0 small tier. Daily free grant; "
+                            "unprobed."},
+            {"id": "Ling-2.6-flash",
+             "description": "Ant Ling 2.6 flash tier. Daily free grant; "
+                            "unprobed."},
+            {"id": "Ling-2.6-1T",
+             "description": "Ant Ling 2.6 1T-scale tier. Daily free grant; "
+                            "unprobed."},
+            {"id": "Ring-2.6-1T",
+             "description": "Ant Ling Ring reasoning 1T-scale tier. Daily "
+                            "free grant; unprobed."},
+        ],
+    },
+
     # --- Add more below ---
 
-    # "bai": {
-    #     "base_url": "https://api.b.ai/v1",
-    # },
+    "bai": {
+        "base_url": "https://api.b.ai/v1",
+    },
 
     # Its free ids carry a `:free` suffix, so the listing states the offer and
     # nothing is probed; see "free_suffix" at the top of this file.
@@ -244,44 +375,21 @@ PROVIDERS = {
         "base_url": "https://api.gmi-serving.com/v1",
     },
 
-    # navyai (NAVYAI_API_KEY) — re-enabled from the vault's new-key set on
-    # 2026-10-27. The listing answers 200 (144 models) and the credentials
-    # resolve; the free plan was provider-wide paused on 2026-10-06, which is
-    # why the entry was commented out. The pause is upstream's, not the
-    # account's allowance, so the "spent quota counts as free" rule does not
-    # apply — but the provider is wired again so a pause-end or re-enable is a
-    # one-line change away from being caught.
-    "navyai": {
-        "base_url": "https://api.navy/v1",
-    },
-
-    # Antling (ANTLING_API_KEY) — new LLM API gateway from the vault's new-key
-    # set (2026-10-27). Base URL needs confirming against the vendor.
-    "antling": {
-        "base_url": "https://api.antling.ai/v1",
-        "api_key_env": "ANTLING_API_KEY",
-    },
-
-    # Cline (CLINE_API_KEY) — Cline's API gateway, added from the vault's
-    # new-key set (2026-10-27). Base URL needs confirming against the vendor.
-    "cline": {
-        "base_url": "https://api.cline.bot/v1",
-        "api_key_env": "CLINE_API_KEY",
-    },
-
-    # Moonmath (MOONMATH_API_KEY) — gateway added to the vault on 2026-11-01.
-    # The vault ships its base URL as MOONMATH_BASE_URL.
-    "moonmath": {
-        "base_url": "https://zro.moonmath.ai/v1",
-    },
-
-    # ZenMux (ZENMUX_KEY) — multi-provider gateway added to the vault on
-    # 2026-11-01. Its key env is ZENMUX_KEY (not the {NAME}_API_KEY default),
-    # and the base URL is taken from vault/pipeline/pacing.json.
-    "zenmux": {
-        "base_url": "https://zenmux.ai/api/v1",
-        "api_key_env": "ZENMUX_KEY",
-    },
+    # navyai is COMMENTED OUT, not deleted, on 2026-10-06: every model answers
+    # 403 `insufficient_plan` — "The Free plan is temporarily paused for all
+    # users. You can purchase a plan at https://api.navy/dashboard/billing" — and
+    # that is a provider-wide pause of the free tier, not this account's
+    # exhausted allowance, so the "spent quota still counts as free" rule does
+    # not apply and there is nothing to wait out. The listing itself is fine
+    # (HTTP 200, 144 models) and the credentials still resolve, so uncommenting
+    # this is all it takes if the pause ends.
+    #
+    # Careful when spot-checking it by hand: `curl` and `requests` get 200, but
+    # Python's urllib is refused with 403 Cloudflare "error code: 1010" (its bot
+    # signature rule). A urllib probe condemns a provider llmfisher reaches fine.
+    # "navyai": {
+    #     "base_url": "https://api.navy/v1",
+    # },
 
     # ------------------------------------------------------------------ #
     # Temporary campaigns: a limited-window free offer. "expires" is the LAST
@@ -302,7 +410,7 @@ PROVIDERS = {
     #                  "image": ["https://..."], "seed": 0}}
     #   GET  {gateway}/p/gmi-image/requests/<request_id>   # status/outcome
     #
-    # Or just run: uv run modelfisher image "a lighthouse at dawn"
+    # Or just run: uv run llmfisher image "a lighthouse at dawn"
     # ------------------------------------------------------------------ #
 
     "gmi-image": {
@@ -344,6 +452,42 @@ PROVIDERS = {
                 "metadata": {"modes": ["image_generation"]},
             },
         ],
+    },
+
+    # Respan (formerly Keywords AI, YC W24) — hosted BYOK gateway, one
+    # OpenAI-compatible endpoint over ~2800 models. Owner-ordered 2026-10-24
+    # ("add their key to gomodel for free kimi k3.1"). The listing's own price
+    # table marks 29 rows $0 (span-01 family, gemma-4, glm-4.x-flash,
+    # apodex-1.1-mini, openrouter fusion/pareto-code/bodybuilder) and the
+    # filter_chat respan branch cuts the 2831-row listing to exactly those
+    # plus the free-suffixed ids and the kimi-k3 routes — the probe then
+    # verifies against the live endpoint instead of trusting the prices.
+    #
+    # Measured live 2026-10-24 with the Owner's key: EVERY route — zero-priced
+    # rows included — answers 401 "Please add your <Provider> API key in
+    # Settings -> Providers, or add credits in Settings -> Credits"
+    # (code activation_required, is_customer_owned_failure true). Respan is
+    # pure BYOK: its Free plan sells observability features (100k logs, 1k
+    # scores), never tokens; their pricing page's gateway row is literally
+    # "Key vault (BYOK)". Expected probe outcome is 0 working models and no
+    # config write; the entry stays so a future credit grant or dashboard
+    # BYOK key is caught by the next re-probe. The kimi routes answer the
+    # Owner's question with the provider's own sentence: there is no free
+    # kimi k3.1 here — kimi-k3.1-pro lists $2/$10.
+    #
+    # The real free kimi lives elsewhere: Moonshot's coding-kimi-k3-free
+    # ($0/$0, 5 RPM / 100 RPD / 1M tokens/day, 1.05M ctx) — see the follow-up
+    # hunt before spending any more time on this lane.
+    #
+    # aggregate_vm_excluded: even if a row turns out callable, Respan legs of
+    # models gomodel already serves direct (gemma via gemini, glm via zai,
+    # allam via groq, fusion via openrouter) must not join the shared free
+    # pool until one is verified; a middleman leg of an existing direct leg
+    # only adds latency and a second party logging the traffic.
+    "respan": {
+        "base_url": "https://api.respan.ai/api/v1",
+        "api_key_env": "RESPAN_API_KEY",
+        "aggregate_vm_excluded": True,
     },
 
 }
@@ -521,17 +665,6 @@ AGENTS = {
     # also holds permissionMode, defaultModelVariant and the user's own signed-in
     # `minimax` provider — only the `gomodel` provider key is ours.
     "minimax": {"dotfiles": False},
-    # Cline and Kilo Code both write the gateway key LITERALLY into their configs
-    # (no {env:VAR} indirection in Cline's schema; Kilo's global config does
-    # support it, but we keep the shape uniform). Opt out of $DOTFILES so a live
-    # key never lands in the git repo.
-    "cline": {"dotfiles": False},
-    "kilocode": {"dotfiles": False},
-    # Devin writes an air-gapped models.json that points at the gateway. The key
-    # is by ENV NAME (GOMODEL_MASTER_KEY), never a literal, so the dotfiles copy
-    # is safe. NOTE: the regular Devin CLI ignores this file — it only takes
-    # effect in the air-gapped build with DEVIN_MODELS_FILE set to its path.
-    "devin": {},
 }
 
 # --------------------------------------------------------------------------- #
@@ -584,7 +717,7 @@ GATEWAY_RELOAD = {
 #     "cua-driver"   drive a live browser window (needs a display + the daemon)
 #   Override per run with --discover-driver / --discover-click.
 #
-# Nothing here is used by a plain `modelfisher sync`, and the finds are reported,
+# Nothing here is used by a plain `llmfisher sync`, and the finds are reported,
 # not configured: signing up and adding the provider is the user's job.
 # --------------------------------------------------------------------------- #
 
@@ -594,7 +727,7 @@ DISCOVERY = {
     "sites": [
         "https://raw.githubusercontent.com/open-free-llm-api/awesome-freellm-apis/main/README.md",
         "https://raw.githubusercontent.com/amardeeplakshkar/awesome-free-llm-apis/main/README.md",
-        # Measured: 13 provider blocks modelfisher does not already have, 6 of them
+        # Measured: 13 provider blocks llmfisher does not already have, 6 of them
         # carrying a docs/signup link the reader tier can follow — the richest of
         # the three seeds for prose, and the only one that names per-country hosts.
         "https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/README.md",
@@ -627,8 +760,8 @@ DISCOVERY = {
     "driver": "chromium",
     "click": None,
     # Optional X.com source, off until you name something here. A search string or
-    # an @account becomes one page read with modelfisher's OWN signed-in profile
-    # (~/.cache/modelfisher/browser — sign it in once with `modelfisher discover-login x`
+    # an @account becomes one page read with llmfisher's OWN signed-in profile
+    # (~/.cache/llmfisher/browser — sign it in once with `llmfisher discover-login x`
     # from the desktop). Posts are cut up by code and judged by Jev exactly like a
     # listing page; the browsing is read-only (nothing posted, liked or followed),
     # and no cookie is ever read into a report. X's terms forbid automated access
@@ -648,7 +781,7 @@ DISCOVERY = {
     "agent": {"model": "free", "max_hops": 1, "max_pages": 6},
     # Optional third check, only with `sync --discover --discover-official`. It closes
     # the other half of the loop: a directory row says "free", the VENDOR's own page
-    # says whether it is free today. For each lead modelfisher reads the vendor's pricing
+    # says whether it is free today. For each lead llmfisher reads the vendor's pricing
     # page (a link the page itself named first, else https://<registered-domain>/pricing
     # and /free — never a host nobody mentioned, never a private address) and puts the
     # same two bars to it again: free-tier, needs-no-payment. It reports; it never
@@ -706,11 +839,11 @@ DISCOVERY = {
 # our side. The version that answered is printed per request and can be read
 # back from any response's "model" field.
 #
-# Nothing here is used by a plain `modelfisher sync`. `TYPESAFE_MODEL` in the
+# Nothing here is used by a plain `llmfisher sync`. `TYPESAFE_MODEL` in the
 # environment overrides "model" for one run, which is how a candidate pin gets
 # tried. The key stays in the environment — never in this file.
 #
-#   uv run modelfisher sync --list-typesafe   # what this key serves, and does it answer
+#   uv run llmfisher sync --list-typesafe   # what this key serves, and does it answer
 # --------------------------------------------------------------------------- #
 
 TYPESAFE = {
@@ -722,69 +855,31 @@ TYPESAFE = {
     # every judgment lands in the audit trail and its cost resolves against the
     # metadata.pricing block on the provider's ids ($0.042/Mtok input only).
     #
-    # A $VAR or ${VAR} in any base_url here is expanded from the environment when
-    # the call is made, and a `localhost` gateway is rewritten to the compose
-    # service name when the sync runs inside the container — both so this block
-    # reads the same on the host and in the container.
-    #
-    # The base_url/api_key_env/model below are BOTH the primary route and the
-    # defaults every route inherits, so a route names only what differs from the
-    # gateway triple. An older/partial block with no "routes" key still works:
-    # discovery.py then treats the block itself as the only route.
+    # To go back to the direct hop: base_url "https://api.typesafe.ai",
+    # api_key_env TYPESAFE_API_KEY, model "jev-1.13.0" — the bare name is
+    # api.typesafe.ai's shape; a gateway wants the provider prefix, and mixing
+    # them fails every judgment with a 400 that looks like an auth problem
+    # (test_discovery.py::test_the_key_and_the_model_name_match_the_host_they_are_sent_to
+    # pins the triple). A $VAR or ${VAR} here is expanded from the environment
+    # when the call is made.
     "base_url": "http://localhost:8080",
     "api_key_env": "GOMODEL_MASTER_KEY",
     # Pinned, measured twice: the alias `jev/jev-latest` answers as `jev-1.13.0`,
     # and a pinned build is what keeps the accept thresholds below meaning the
-    # same thing next month. Only the ids declared on the `jev` provider above
-    # pass the allowlist — a third build (`jev-preview`) needs declaring there
-    # first. Try another name for one run without an edit:
-    # TYPESAFE_MODEL=jev/jev-latest (it overrides the name on EVERY route, so a
-    # name that fits one host's shape can break the next — one run, one host).
+    # same thing next month. Only the two ids declared on the provider pass the
+    # allowlist — a third build (`jev-preview`) needs declaring there first.
+    # Try another name for one run without an edit: TYPESAFE_MODEL=jev/jev-latest.
     "model": "jev/jev-1.13.0",
     "batch_size": 8,          # provider blocks judged per request (fan-out)
     "timeout": 60,            # seconds per request
     "retries": 3,             # on 429/529 + transient codes, honouring retry-after
 
-    # Tried in order, until one answers. A route carries host, credential AND
-    # name shape as one unit because the three hosts below each refuse a name
-    # shaped for another: a bare `jev-1.13.0` at the gateway and a prefixed
-    # `jev/…` at api.typesafe.ai both answer 400, and a fallback hop that
-    # re-paired the failed route's name with the next host's key would look like
-    # an auth bug rather than a good route. Reorder this list to prefer a host;
-    # delete a route to stop asking it. A route whose key env is unset is never
-    # POSTed to — it is skipped, not failed.
-    #
-    # `https://openrouter.ai/api/v1` is the account's own API root, which is how
-    # every provider entry here is written; discovery.py strips the trailing
-    # `/v1` before appending its own endpoint path. OpenRouter is LAST on
-    # purpose: those ids are publisher-scoped and billed, and this account has no
-    # OpenRouter subscription, so the route is here as a measured fallback, not a
-    # working default (OPENROUTER_API_KEY unset today → it is simply skipped).
-    "routes": [
-        {"label": "gateway",
-         "base_url": "http://localhost:8080",
-         "api_key_env": "GOMODEL_MASTER_KEY",
-         "model": "jev/jev-1.13.0"},
-        {"label": "typesafe",
-         "base_url": "https://api.typesafe.ai",
-         "api_key_env": "TYPESAFE_API_KEY",
-         "model": "jev-1.13.0"},
-        {"label": "openrouter",
-         "base_url": "https://openrouter.ai/api/v1",
-         "api_key_env": "OPENROUTER_API_KEY",
-         "model": "typesafe/jev-1.13"},
-    ],
-
-    # What each name means, for `--list-typesafe` to print — one entry per name
-    # any route might ask for, in that route's own shape. Gateway shape: the
-    # names carry the provider prefix, and its /v1/models lists exactly the
-    # declared ids. A pinned build is absent from every listing either way, so
-    # --list-typesafe sends one tiny question per route and reports the build
-    # that actually replied.
+    # What each name in "model" means, for `--list-typesafe` to print. Gateway
+    # shape: the names carry the provider prefix, and /v1/models lists exactly
+    # the declared ids. --list-typesafe still sends one tiny question and
+    # reports the build that actually replied.
     "models": {
-        "jev/jev-1.13.0": "gateway: pinned build, thresholds tuned against it",
-        "jev/jev-latest": "gateway: alias, answers here as jev-1.13.0 today",
-        "jev-1.13.0": "api.typesafe.ai: the same pinned build, bare name",
-        "typesafe/jev-1.13": "openrouter: publisher-scoped, billed (no subscription)",
+        "jev/jev-1.13.0": "pinned: the build measured today (thresholds tuned against it)",
+        "jev/jev-latest": "alias: newest release, answers here as jev-1.13.0 today",
     },
 }

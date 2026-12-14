@@ -1,14 +1,14 @@
 # --------------------------------------------------------------------------- #
-# ModelFisher + GoModel
+# LLMFisher + GoModel
 #
 # Usage:
 #   docker compose up
 #
-# On boot: modelfisher syncs once, exits, then gomodel starts.
+# On boot: llmfisher syncs once, exits, then gomodel starts.
 # --------------------------------------------------------------------------- #
 
 services:
-  modelfisher:
+  llmfisher:
     build: .
     env_file:
       - .env
@@ -52,16 +52,24 @@ services:
       - FAILOVER_RETRY_ON_STATUSES=4xx,5xx
       - FAILOVER_MAX_ATTEMPTS=5
 
-      # Retries: 1 attempt, 3s backoff, circuit breaker per model
-      - RETRY_MAX_RETRIES=1
-      - RETRY_INITIAL_BACKOFF=3s
+      # Retries: 5 attempts, 10s initial backoff, circuit breaker per model
+      # (Owner 2026-10-23 19:58Z: zai is very rate limited but works after a
+      # few retries — same-model RETRY must absorb 429 before FAILOVER
+      # sweeps to the next leg; backoff grows per attempt)
+      # Owner 2026-11-01 00:08 #hq: "ZAI needs to be properly configured in
+      # GoModel since it works after repeated retries!" — 3x5s was still too
+      # thin tonight (seats BLOCKED + Lead probe 429'd every call), so the
+      # same-model retry budget is widened to 5 attempts x 10s initial
+      # backoff; 429s must be absorbed here, not surfaced to seats.
+      - RETRY_MAX_RETRIES=5
+      - RETRY_INITIAL_BACKOFF=10s
       - CIRCUIT_BREAKER_SCOPE=model
 
       # A provider leg that sends no headers in 30s is cut and failover moves
       # on, instead of waiting out the 600s default on a hung free tier.
       - HTTP_RESPONSE_HEADER_TIMEOUT=30
 
-      # The model catalogue is maintained by modelfisher (write + `--reload`),
+      # The model catalogue is maintained by llmfisher (write + `--reload`),
       # so the gateway's own refresh is redundant polling on this machine:
       # full refresh every 6h, failed-provider recheck every 5min.
       - CACHE_REFRESH_INTERVAL=21600
@@ -78,6 +86,30 @@ services:
       # use), so the secret never exists in a second file. Changing
       # TYPESAFE_API_KEY in .env and re-running `compose up -d` is enough.
       - JEV_API_KEY=${TYPESAFE_API_KEY}
+
+      # Cline provider (api.cline.bot, OpenAI-compatible) resolves this name
+      # for its credential, same .env interpolation as JEV above: one line in
+      # .env (CLINE_API_KEY=...), then `compose up -d` — the lane self-activates
+      # when the key lands. Key is minted at app.cline.bot -> Settings ->
+      # API Keys (a console action, NOT the CLI's OAuth back-and-forth).
+      - CLINE_API_KEY=${CLINE_API_KEY}
+
+      # Task 2-21 keyless lanes REMOVED (R-2-65): nvidia-nim/aimlapi/
+      # deepseek-official — Owner never issued keys ("I didn't give it",
+      # 2026-10-25); anonymous NIM completions answer "authorization was
+      # missing". Dead unregistered lanes are deleted on sight.
+
+      # XPLabs (Experiential Labs) — R-2-32: Owner provided the xpl_ key.
+      # Platform-credit serving waits on XPLabs' own $1 card verification;
+      # the lane self-activates when that lands.
+      - XPLABS_API_KEY=${XPLABS_API_KEY}
+
+      # Ant Ling (Ant Group open platform, api.ant-ling.com/v1) — R-2-61:
+      # Owner provided the sk-studio key ("free tokens daily"). Same .env
+      # pattern: ANTLING_API_KEY=... then `compose up -d` — the lane
+      # self-activates. Declared in scripts/sync_config.py (generator) so
+      # syncs reproduce it; key burn-tested live direct 2026-10-24.
+      - ANTLING_API_KEY=${ANTLING_API_KEY}
 
       # CAREFUL EDITING THIS BLOCK: these values are typed per the GoModel
       # source (config/*.go), and a wrong shape is a crash loop, not a warning.

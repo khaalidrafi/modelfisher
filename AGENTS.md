@@ -1,6 +1,6 @@
-# ModelFisher — Agent Context
+# LLMFisher — Agent Context
 
-ModelFisher is a "fisherman" that catches all **working models** in a user's API subscriptions and writes them into a GoModel (`gomodel.enterpilot.io`) gateway config. It probes each provider's API, filters to chat models, verifies they are free/callable, and builds ranked virtual models.
+LLMFisher is a "fisherman" that catches all **working models** in a user's API subscriptions and writes them into a GoModel (`gomodel.enterpilot.io`) gateway config. It probes each provider's API, filters to chat models, verifies they are free/callable, and builds ranked virtual models.
 
 ## Architecture (one file per domain)
 
@@ -12,7 +12,7 @@ ModelFisher is a "fisherman" that catches all **working models** in a user's API
 | `benchmarks.py` | Benchmark domain: sync (Artificial Analysis, etc.). Field mappings live here. | ❌ No |
 | `agents.py` | Agent domain: config sync for all clients (opencode, goose, ...) — registry + per-agent syncers. | ❌ No |
 | `discovery.py` | **Optional** AI domain: fish for free providers/campaigns beyond `PROVIDERS`, using Jev for the judgments. Never loaded by a plain `sync`. | ❌ No |
-| `images.py` | Media domain: the `modelfisher image` CLI — two routes from one command: a caught generator on GoModel's `/v1/images/generations` (`--target free-image`), or a campaign media provider on the `/p/{provider}/…` passthrough. Reads URLs, keys, models and expiry out of the registry and `config.yaml`. | ❌ No |
+| `images.py` | Media domain: the `llmfisher image` CLI — two routes from one command: a caught generator on GoModel's `/v1/images/generations` (`--target free-image`), or a campaign media provider on the `/p/{provider}/…` passthrough. Reads URLs, keys, models and expiry out of the registry and `config.yaml`. | ❌ No |
 
 **Output:** `config/config.yaml` (GoModel config) + `probe_cache.json` (probe results + resume state). The optional discovery pass writes `discovery_report.org` **at the project root** (the leads, as a human-readable TODO list — where to claim the key and which page states the offer) plus `config/discovery_report.json`; only `--discover-apply` additionally persists finds to `config/discovered_providers.json` (merged into the provider registry by every sync).
 
@@ -23,28 +23,28 @@ ModelFisher is a "fisherman" that catches all **working models** in a user's API
 - **UV**: Fast Python package manager and resolver (replaces pip/poetry)
 - **Docker**: Containerized deployment
 - **Scripts location**: `scripts/` directory
-- **Run command**: `uv run modelfisher sync [args]` (or `uv run sync [args]`)
+- **Run command**: `uv run llmfisher sync [args]` (or `uv run sync [args]`)
 - **Dependencies**: Managed via `pyproject.toml` or `uv.lock`
 - **Environment variables**: Passed via Docker env or `.env` file at runtime
 
 ### Running scripts with UV
 
-**Canonical (Docker):** `docker compose run --rm modelfisher <sync-flags>` — provider keys live in `.env`, which compose injects via `env_file`. The entrypoint prefixes `modelfisher sync`, so pass `--providers groq`, not `sync --providers groq`.
+**Canonical (Docker):** `docker compose run --rm llmfisher <sync-flags>` — provider keys live in `.env`, which compose injects via `env_file`. The entrypoint prefixes `llmfisher sync`, so pass `--providers groq`, not `sync --providers groq`.
 
 **Model loading is automatic:** every write path ends in `reload_after_write()` → `gomodel --reload` inside the container, so the gateway picks up new providers/VMs immediately. `--no-reload` skips it and prints the command to run manually. What still needs a manual `docker restart <gomodel>`: anything a reload does *not* re-read — `PORT`, `PID_FILE`, `GOMODEL_DEMO_MODE`, and environment changes not in `.env`.
 
 **Local (UV) — same code paths, no gateway reload:**
 
 ```bash
-uv run modelfisher sync              # full sync (providers + VMs + benchmarks + agents)
+uv run llmfisher sync              # full sync (providers + VMs + benchmarks + agents)
 uv run discover                    # sync + the OPTIONAL AI discovery pass
-uv run discover-login x            # sign x.com into modelfisher's own browser profile, once
-uv run modelfisher agents            # agent config sync only
-uv run modelfisher benchmarks        # benchmark sync only
-uv run modelfisher image --list      # live media providers (campaigns still running)
-uv run modelfisher image "a fox in snow"   # draw one, through the gateway
+uv run discover-login x            # sign x.com into llmfisher's own browser profile, once
+uv run llmfisher agents            # agent config sync only
+uv run llmfisher benchmarks        # benchmark sync only
+uv run llmfisher image --list      # live media providers (campaigns still running)
+uv run llmfisher image "a fox in snow"   # draw one, through the gateway
 uv run sync --providers groq,zai   # `sync` alias runs the full sync
-uv run modelfisher --help            # command overview
+uv run llmfisher --help            # command overview
 ```
 
 Standalone module runs also work (same code paths):
@@ -57,7 +57,7 @@ uv run python scripts/sync.py --cross-only         # rebuild cross-provider VMs 
 uv run python scripts/sync.py --benchmarks         # benchmark sync only
 uv run python scripts/sync.py --agents             # agent config sync only
 uv run python scripts/sync.py --list-providers     # show configured providers
-uv run python scripts/sync.py --list-typesafe        # per Jev route: key, names, and what answers
+uv run python scripts/sync.py --list-typesafe        # which TypeSafe models this key serves
 uv run python scripts/agents.py                    # agent config sync
 uv run python scripts/benchmarks.py                # benchmark sync
 ```
@@ -69,7 +69,7 @@ All flags from the table below work with any of the above forms.
 - **`scripts/` is bind-mounted at `/app/scripts`, so the container loads the live
   code.** The `COPY scripts/` in the Dockerfile remains — it makes the image
   self-contained — but the bind overlays it, and the installed CLI imports from
-  `/app/scripts` (`docker compose run --entrypoint python modelfisher -c "import
+  `/app/scripts` (`docker compose run --entrypoint python llmfisher -c "import
   scripts.cli; print(scripts.cli.__file__)"` → `/app/scripts/cli.py`). So an edit
   to `providers.py` takes effect on the next `docker compose run` with **no
   rebuild**. The rebuild only costs the layer where `pyproject.toml`/`uv.lock`
@@ -82,7 +82,7 @@ All flags from the table below work with any of the above forms.
   models (client-only, unprobed)` matched no code in the tree, because it was
   written by the old shape). Verify with a one-liner before trusting any
   "the fix did not work" reading:
-  `docker compose run --rm --entrypoint python modelfisher -c "import sys; sys.path.insert(0,'/app/scripts'); import providers; print(providers.__file__)"`
+  `docker compose run --rm --entrypoint python llmfisher -c "import sys; sys.path.insert(0,'/app/scripts'); import providers; print(providers.__file__)"`
   should say `/app/scripts/providers.py`, and a marker function dropped into that
   file should appear — both confirmed on the mounted setup.
 - API keys are injected as environment variables at container runtime
@@ -99,23 +99,7 @@ All flags from the table below work with any of the above forms.
 1. **`"builtin"` dict** → GoModel built-in providers. Maps `name → API URL`. URLs are used ONLY for probing; NEVER written to config.yaml (GoModel knows them). Auth resolved via `BUILTIN_AUTH` in providers.py.
    Currently: `gemini`, `groq`, `openrouter`, `zai`.
 
-2. **Entry with `"type"` key** → custom-named built-in. e.g. `"ollama-cloud": {"type": "openai", "base_url": ...}`. `base_url` IS written to config.yaml.
-   **The `type` you declare is a cost the gateway pays, so check it against the gateway log.**
-   Declared as `"ollama"`, GoModel enriches the provider with ollama's *native* `/api/show` once
-   per model, **sequentially**, inside one **hardcoded 30 s** deadline (`ollama.go:206`/`:211` and
-   `registry_init.go:687`/`:728` at the deployed commit `0866628`), and errors are neither cached
-   nor surfaced. Measured on this account: the 09:30Z boot emitted bursts of
-   `context deadline exceeded` WARN lines (five inside ~1 ms — the signature of a shared ctx that
-   had already expired) and the registry init ran the full 30 s, twice. Re-declared as
-   `"openai"` the same gateway registers `name=ollama-cloud type=openai` and logs
-   `model registry initialized providers=12 failed_providers=0` **165 ms** after `providers
-   resolved`, with **zero** `/api/show` or deadline lines — and the models still work: `/v1/models`
-   lists all 7 `ollama-cloud/*` ids and a chat call answers `PONG` in 1.13 s (`finish_reason:
-   stop`). modelfisher's own listing/probe path is **identical** for the two types
-   (`fetch_models` special-cases only `gemini`), so the field changes nothing but the type string
-   in `config.yaml` — which is exactly why it is pinned by a test
-   (`test_campaign.py::test_ollama_cloud_is_declared_openai_not_ollama`) rather than left as a
-   label preference.
+2. **Entry with `"type"` key** → custom-named built-in. e.g. `"ollama-cloud": {"type": "ollama", "base_url": ...}`. `base_url` IS written to config.yaml.
 
 3. **Entry with `"models"` key** → hardcoded models, NO API calls. Each model is written as `{id, description}` plus its `metadata` block verbatim (GoModel's config metadata layer — `metadata.modes` is what advertises a model on `/v1/models` as `image_generation` instead of `chat`). Used by `gmi-image` below, and by zai (`ZAI_HARDCODED_MODELS` in providers.py).
 
@@ -223,7 +207,7 @@ cache). The model `description` repeats the day, because that is what a client
 shows; `test_gmi_image_description_states_the_expiry_the_sync_enforces` fails if
 the two drift apart.
 
-**`images.py`** is the user-facing half: `uv run modelfisher image "prompt"`
+**`images.py`** is the user-facing half: `uv run llmfisher image "prompt"`
 (lists live media providers with `--list`, reads everything out of
 `sync_config.py`, defaults to the gateway and supports `--direct` to skip it).
 `scripts/test_campaign.py` covers expiry arithmetic, the registry filter, the
@@ -347,7 +331,7 @@ are the spec for the `aggregate_vm_excluded` branch.
 
 ## Image-generation models: detection, `-image` pools, the images endpoint
 
-Until this feature modelfisher caught *chat* models only, and a generator was
+Until this feature llmfisher caught *chat* models only, and a generator was
 reachable solely by hand-declaring a media provider and calling it through the
 passthrough above. Provider listings do report generators — Gemini lists
 `gemini-3-pro-image`, Cloudflare lists `@cf/.../flux-1-schnell`, a proxy lists
@@ -419,7 +403,7 @@ scores no image model here): GoModel's own image docs say the images endpoints
 have no failover, no guardrails and no response cache, and that modes/categories
 "drive dashboard grouping only — routing never blocks on them". So a generator in
 a chat pool would be forwarded to `/v1/chat/completions` by the gateway without
-complaint; **the only guard is the one modelfisher builds**, and it is checked, not
+complaint; **the only guard is the one llmfisher builds**, and it is checked, not
 just enforced: `image_pool_violations()` runs at the top of `save_config`
 — the one write choke point — and prints an `invariant broken` list naming each
 offender rather than trusting any builder.
@@ -442,7 +426,7 @@ The probe runs **after** `reload_after_write()` (`sync.py → image_probe_phase`
 because allowlist mode checks the `model` field of an image body against what the
 gateway has actually *read*: probe first and a working generator is filed as broken.
 Unproven generators stay **declared** (so the route works the day the account or the
-gateway changes) and simply hold no pool; `modelfisher image --list` prints each one
+gateway changes) and simply hold no pool; `llmfisher image --list` prints each one
 with the HTTP status and the provider's own sentence, and a typed `--target` that
 exists but has never drawn says so rather than looking like a typo.
 
@@ -537,11 +521,11 @@ Two live findings worth re-checking before doubting the code:
   `navyai` ✗ `403 insufficient_plan` ("Free plan is temporarily paused").
   A picture was drawn through the gateway on the media branch in the same session
   (`--target gmi-image` → 6.5 MB PNG), so the passthrough half is regression-safe.
-- **A container run needs no `--gateway` any more.** Inside `docker compose run` the
-  gateway is `http://gomodel:8080`, not `localhost:8080`, and both `modelfisher image` and
-  `--probe-images` resolve that from `sync.gateway_root()` instead of a default of their
-  own — see "The gateway root is one resolver, not four". A hand-typed
-  `--gateway http://localhost:8080` is rewritten too, so the old reflex still works.
+- **Inside `docker compose run` the gateway is `http://gomodel:8080`, not
+  `localhost:8080`** — `GOMODEL_BASE_URL` is deliberately *not* set in
+  `docker-compose.yml`, because the agent-config writer turns that variable into
+  the `baseUrl` it hands to host-side clients, where `localhost:8080` is the
+  correct value. So a container-run draw needs `--gateway http://gomodel:8080`.
 
 
 ## Sync flow (order matters; orchestrated by `sync.py`)
@@ -582,16 +566,16 @@ Why the reload is *executed inside the container* rather than signalled from out
   `WorkingDir` is sent — Docker runs an exec in the container's own workdir (`/app`), which
   is where the `data/gomodel.pid` that `--reload` reads lives. A raw `kill -HUP` was
   therefore not an option.
-- There is **no `docker` CLI** in the modelfisher image *or* on the Guix host shell, while
+- There is **no `docker` CLI** in the llmfisher image *or* on the Guix host shell, while
   `/var/run/docker.sock` is mounted `:ro` into the container by `docker-compose.yml`. So
   `_unix_api()` speaks Docker's HTTP API directly over the unix socket via `http.client` —
   no dependency, and the same code works from inside the container and from the host
-  (the host user is in the `docker` group, so a host-side `uv run modelfisher sync` reloads
+  (the host user is in the `docker` group, so a host-side `uv run llmfisher sync` reloads
   too). The sequence is `GET /containers/json` → `POST /containers/{id}/exec` →
   `POST /exec/{id}/start` → `GET /exec/{id}/json`, and the reply is Docker's framed stream
   (`_demux`: 8-byte header per chunk), which is why the gateway's own log line is readable.
 - The container is matched by a name *hint* (`gomodel`), shortest name winning, because
-  compose names the service `modelfisher-gomodel-1` and `docker compose run` adds
+  compose names the service `llmfisher-gomodel-1` and `docker compose run` adds
   `-run-<hash>` suffixes. Knobs live in `sync_config.py → GATEWAY_RELOAD`
   (`socket`, `container`, `command`, `timeout`), merged over `DEFAULT_RELOAD` at call time
   like `TYPESAFE`/`DISCOVERY`.
@@ -609,15 +593,15 @@ session affinity and live logs reset, rate-limit windows survive. `POST /admin/r
 is *not* a substitute — it refreshes provider catalogs/admin data without re-reading
 configuration.
 
-Measured live here, on the canonical command (`docker compose run --rm modelfisher …`; with
+Measured live here, on the canonical command (`docker compose run --rm llmfisher …`; with
 the scripts/ bind a code change needs no rebuild — see Docker considerations):
 
 ```
 Purging stale provider(s) not in sync_config.py: jev
 Cross-provider VMs: 6
-     modelfisher-gomodel-1: INFO config file loaded path=config/config.yaml providers=7
-     modelfisher-gomodel-1: reload requested (pid 1)
-  gateway reloaded: modelfisher-gomodel-1 read the new config
+     llmfisher-gomodel-1: INFO config file loaded path=config/config.yaml providers=7
+     llmfisher-gomodel-1: reload requested (pid 1)
+  gateway reloaded: llmfisher-gomodel-1 read the new config
 ```
 
 `providers=8 → providers=7` is the proof the gateway read *this* file (the dead `jev` block
@@ -629,57 +613,10 @@ conversation offline (a faked `api=` table), plus `--no-reload`, dry-run, the mi
 line, the frames, and the registry merge. An autouse fixture in that file makes any
 *un-stubbed* reload attempt raise, so no test can silently reload a live gateway.
 
-**One-shot boot order, unchanged and harmless**: `docker compose up` runs modelfisher first,
+**One-shot boot order, unchanged and harmless**: `docker compose up` runs llmfisher first,
 and the gateway is not listening yet, so that pass prints `no running container named like
 'gomodel'` and gomodel then starts and reads the fresh file. `--reload` matters for the
 later, interactive path — any sync run while the gateway is up.
-
-## The gateway root is one resolver, not four (`sync.py → gateway_root`)
-
-**The gateway's base URL is not one string, and every consumer used to have its own
-answer to it.** Two environments run this repo:
-
-| Where the code runs | The gateway is | Measured 2026-10-18 |
-|---|---|---|
-| a host shell (`uv run …`) | `http://localhost:8080` | 200 |
-| `docker compose run` | `http://gomodel:8080` | localhost → `[Errno 111] Connection refused`, gomodel → 200, with `/.dockerenv` present |
-
-`docker-compose.yml` deliberately does **not** set `GOMODEL_BASE_URL`, because
-`agents.py` turns that variable into the `baseUrl` it writes for *host-side* clients,
-where `localhost:8080` is the only value that resolves. So the same setting has to mean
-different things to different consumers, and the environment — not the file — has to
-decide which one this run is in. Three helpers in `sync.py` do it:
-
-- `in_container()` — the two marker files a runtime leaves behind (`/.dockerenv`,
-  Podman's `/run/.containerenv`). No env var a person can set wrong, no hostname guess.
-- `container_aware_gateway_url(url)` — rewrites a **loopback** host to the compose
-  service name, inside a container only. Idempotent and narrow: a real hostname or a LAN
-  address is somebody's actual gateway and never becomes a service name; only the host is
-  replaced, so a mapped port or a path survives.
-- `gateway_root()` — `$GOMODEL_BASE_URL` still wins (that is how a remote gateway is
-  named) and the swap is applied to *that* value too, because a hand-typed
-  `--gateway http://localhost:8080` inside `compose run` means this machine's gateway.
-
-Applied to the places that **call** the gateway: `images.py` (its `--gateway` default,
-resolved at *parse* time so a container run needs no flag), `providers.py →
-verify_image_models` (the `--probe-images` draw), `discovery.py → _route_url` (every Jev
-route whose base is the gateway) and `discovery.py → gateway_chat_url` (the
-`--discover-agent` reader). **Not** `agents.py`: a client config written for the host must
-keep `localhost`, and `gomodel` would not resolve there.
-
-What this replaced: `DEFAULT_IMAGE_GATEWAY` (providers.py), `DEFAULT_GATEWAY` (images.py)
-and `AGENT_BASE_ENV`/`AGENT_BASE_DEFAULT` (discovery.py) — four constants each inventing
-the same answer, and the documented workaround was for the user to type
-`--gateway http://gomodel:8080` by hand. `test_the_gateway_root_is_resolved_in_one_place`
-in `scripts/test_sync.py` asserts those names do **not** exist on those modules, so a
-per-domain default cannot come back quietly; the reader's own claim is
-`test_the_readers_gateway_is_the_one_this_environment_can_reach` in `test_discovery.py`.
-
-**One consequence for whoever edits the tests**: inside the container
-`in_container()` is `True`, so any assertion naming `http://localhost:8080` from the real
-registry would fail there and pass on the host. Tests that compare a URL therefore pin the
-environment explicitly (`monkeypatch.setattr("sync.in_container", lambda: False)`) rather
-than inheriting it — the assertion then means the same thing in both places.
 
 ## Multimodal (image) detection
 
@@ -787,16 +724,6 @@ keeps 128000. Verified on the live files: all 7 `groq/*` entries in Goose's
 ## Error handling
 
 - `_extract_message(data)` — extracts human-readable message from API errors. Checks if string → return as-is. Else checks `error.message`, `errors[0].message`, `message`. NEVER dumps full error object.
-- **A failed listing fetch prints the provider's own sentence, not just its status** —
-  `providers.fetch_failure_reason(exc)` is the one helper both fetch paths (the no-probe
-  branch and the retried probed loop) print under `❌ Failed to fetch models`. It returns
-  `""` when there is no response, so a transport error never grows an invented reason.
-  Measured 2026-10-19: Zen answered `401 {"error":{"code":"api_key_expired","message":
-  "This API key has expired. Create a new API key in OpenCode Console … Signing in again
-  will not renew this key."}}` and the old line was a bare `Auth failed: HTTP 401` — which
-  reads as *no key in .env*, the opposite fix from *a key that died*. A status code names a
-  category; only the body names the fix. Tests:
-  `test_sync.py::TestSyncProviderNoProbe::test_a_fetch_failure_prints_the_providers_own_reason`.
 - Transient codes `{408, 409, 425, 429, 500, 502, 503, 504}` → retry with exponential backoff. **One 429 is not**: a body naming a *period allowance* (`is_period_quota_exhausted()` / `USAGE_LIMIT_INDICATORS` — "you have reached your monthly usage limit", weekly/daily limits, "quota exceeded", "free allocation") returns `RATE_LIMITED_BUT_FREE` immediately, because backing off cannot un-spend a month. See "Free but quota-exhausted".
 - Permanent 4xx → cache failure, skip next run. Cache stored in `probe_cache.json` under `entries.<provider>.<model>`.
 - `fetch_models` is wrapped in a retry loop in the provider sync loop (`providers.py`) to handle transient network/HTTP errors during the model listing phase.
@@ -898,7 +825,7 @@ uv run python scripts/sync.py --reprobe            # re-sync all providers + byp
 uv run python scripts/sync.py --probe-multimodal   # build multimodal VM from provider metadata
 uv run python scripts/sync.py --probe-multimodal-all  # brute-force probe every model with image
 uv run python scripts/sync.py --probe-images       # ONE real draw per declared generator (costs a picture; needs GOMODEL_MASTER_KEY)
-uv run python scripts/sync.py --image-gateway URL  # where --probe-images sends the draw (default: gateway_root(), which already knows a container reaches the gateway as `gomodel`)
+uv run python scripts/sync.py --image-gateway http://gomodel:8080  # where --probe-images sends the draw (inside compose the gateway is not localhost)
 uv run python scripts/sync.py --start-over         # ignore resume state only
 uv run python scripts/sync.py --ignore-cache       # re-probe cached failures
 uv run python scripts/sync.py --clear-cache        # delete probe_cache.json
@@ -906,7 +833,7 @@ uv run python scripts/sync.py --cross-only         # rebuild cross-provider VMs 
 uv run python scripts/sync.py --benchmarks         # benchmark sync only (no probing)
 uv run python scripts/sync.py --agents             # agent config sync only (no probing)
 uv run python scripts/sync.py --list-providers     # show configured providers
-uv run python scripts/sync.py --list-typesafe        # per Jev route: key, names, and what answers
+uv run python scripts/sync.py --list-typesafe        # which TypeSafe models this key serves
 uv run python scripts/sync.py --no-benchmarks      # skip benchmark sync
 uv run python scripts/sync.py --no-agents          # skip agent config sync
 uv run python scripts/sync.py --discover           # opt in to the AI discovery pass
@@ -928,24 +855,23 @@ uv run python scripts/sync.py --cache-ttl 0        # TTL for cached failures (ho
 uv run python scripts/sync.py --cache-file /tmp/c.json  # probe cache somewhere else
 ```
 
-### Image generation (`images.py`, via `modelfisher image`)
+### Image generation (`images.py`, via `llmfisher image`)
 
 ```bash
-uv run modelfisher image --list                       # image pools/models + live media providers
-uv run modelfisher image "a lighthouse at dawn, watercolour"          # default: free-image
-uv run modelfisher image --target gemini-image "..."   # that provider's generators
-uv run modelfisher image --target gemini/gemini-3-pro-image "..."    # one model
-uv run modelfisher image --target gmi-image "..."      # a media provider → passthrough
-uv run modelfisher image --size 1024x1536 --out sea.png "..."
-uv run modelfisher image --reference https://example.com/ref.png "..."   # a URL only
-uv run modelfisher image --direct --target gmi-image "..."   # skip the gateway (media only)
+uv run llmfisher image --list                       # image pools/models + live media providers
+uv run llmfisher image "a lighthouse at dawn, watercolour"          # default: free-image
+uv run llmfisher image --target gemini-image "..."   # that provider's generators
+uv run llmfisher image --target gemini/gemini-3-pro-image "..."    # one model
+uv run llmfisher image --target gmi-image "..."      # a media provider → passthrough
+uv run llmfisher image --size 1024x1536 --out sea.png "..."
+uv run llmfisher image --reference https://example.com/ref.png "..."   # a URL only
+uv run llmfisher image --direct --target gmi-image "..."   # skip the gateway (media only)
 ```
 
-Needs `GOMODEL_MASTER_KEY`; the gateway base URL comes from `sync.gateway_root()` —
-`$GOMODEL_BASE_URL` if set, else `http://localhost:8080` on the host and
-`http://gomodel:8080` inside `docker compose run` (so no `--gateway` to type there any
-more; see "The gateway root is one resolver, not four"). `--direct` is refused for a
-caught model: only the
+Needs `GOMODEL_MASTER_KEY`; the gateway base URL comes from `$GOMODEL_BASE_URL`,
+defaulting to `http://localhost:8080` — so **inside `docker compose run` pass
+`--gateway http://gomodel:8080`** (the variable is deliberately unset there, see
+"Image-generation models"). `--direct` is refused for a caught model: only the
 gateway knows a builtin provider's URL. `--target` accepts a pool, a provider
 (→ its `-image` pool), a `provider/model`, or a media provider; an unknown name is
 printed back with every name that does exist. A `--reference` that is a local path
@@ -963,12 +889,12 @@ line now names `--probe-images` instead.
 
 ## Optional AI Discovery (`discovery.py`)
 
-Fishes for **free providers beyond the user's `PROVIDERS` registry**, and for ongoing free campaigns. Strictly opt-in: a plain `uv run modelfisher sync` never imports the domain (every `import discovery` in `sync.py` is inside `main()`), needs no browser, no AI call and no extra dependency.
+Fishes for **free providers beyond the user's `PROVIDERS` registry**, and for ongoing free campaigns. Strictly opt-in: a plain `uv run llmfisher sync` never imports the domain (every `import discovery` in `sync.py` is inside `main()`), needs no browser, no AI call and no extra dependency.
 
 Division of labour (TypeSafe's documented pattern — code locates, Jev only judges):
 
 - **Code (deterministic)**: fetch each seed page (static GET first; headless-Chromium render when the page is a JS shell), split it into provider blocks (markdown headings *and* table rows, with the rows of several tables merged per provider name so a base-URL row carries the free-tier facts from the directory row), regex out candidate base URLs, drop hosts the user already configured, then apply the thresholds.
-- **Jev (raw `POST {route base_url}/v1/systemone`, every route in `TYPESAFE["routes"]` tried in order until one answers; deliberately no SDK dependency)**: narrow typed judgments per block — `free_chat_now`, `openai_compatible`, `needs_payment` (Noul), `endpoint` (Choice, restricted to the URLs code found plus `"none"`), `durability` (Score), `same_vendor` (Noul against the user's configured providers, which is how "another host for a vendor you already have" is caught when no string match can see it). All questions for a batch share one state and go out in ONE request (`TYPESAFE["batch_size"]`, default 8) — the documented fan-out win.
+- **Jev (raw `POST {base_url}/v1/systemone`; deliberately no SDK dependency)**: narrow typed judgments per block — `free_chat_now`, `openai_compatible`, `needs_payment` (Noul), `endpoint` (Choice, restricted to the URLs code found plus `"none"`), `durability` (Score), `same_vendor` (Noul against the user's configured providers, which is how "another host for a vendor you already have" is caught when no string match can see it). All questions for a batch share one state and go out in ONE request (`TYPESAFE["batch_size"]`, default 8) — the documented fan-out win.
 - A find is accepted only when every judgment clears its bar; the prompts, levels and thresholds sit in one reviewable constants block at the top of `discovery.py` (`FREE_TIER_MIN`, `OPENAI_COMPAT_MIN`, `PAYMENT_MAX`, `ENDPOINT_CONF_MIN`, `DURABILITY_MIN`, `SAME_VENDOR_MAX`). Jev can never invent a host: its worst answer is `none`. The bars are checked in one place — `gate_checks()` — which returns `(label, passed)` pairs; `accept()` and the rejection report both read it (see the report bullets below), so nothing can be dropped without saying why.
 - **A dated campaign clears `DURABILITY_MIN` by its date, not by Jev's `durability` score** (`campaign_end()` in `discovery.py`). `DURABILITY_LEVELS[0]` is "expires within days, or a one-off signup credit", so a strict `>= 1.0` bar threw away exactly the time-limited offers the feature is for — and the registry *already* self-removes an entry once its `expires` day passes (`resolve_all_providers()`), so a one-week offer costs nothing after the week. Rules, all deterministic and all read off the page's own words:
   - the date must sit next to a deadline word (`until|through|expires|ends|valid until|…`) — otherwise `14.4k requests/day` and a model id like `gpt-4o-2026-10-05` both parse as deadlines and every provider named after one would be filed away expiring. Measured on the two live seed pages: 41 blocks, **zero** dates read; on GMI's real campaign page, `Free for 7 days` → `2026-10-05`.
@@ -1014,19 +940,17 @@ keyless.
 
 Outputs (all reviewable, none required):
 
-- `discovery_report.org` — **at the project root**, not in `config/`: this file is a to-do list a person opens and works through, while `config/` holds what the gateway and the sync read (it is gitignored, and `org_report_path()` is the single place the location is decided). The file meant for a person: one `TODO` heading per lead, and the heading opens with the two links that pay off — `Claim it:` (the page's own signup/key `[[url][label]]` links, or the vendor's registered domain derived from the endpoint host when the listing named no link at all) and `Offer details:` (which page spells the offer out, chosen by who actually read it: the vendor page `--discover-official` reached, else the page that tier *opened but could not read* — recorded as `official.tried`, because a real browser sees what a static GET does not, and a person should get the address rather than the directory row; else the agent tier's one-hop page; else the listing itself, said so) — then endpoint, key variable, provenance (`[[site]] under "heading"`), verification result, quoted offer, model list and the steps above. The Jev probabilities ride along as a `Judgment:` footnote, and the vendor's own words/numbers sit under `Offer details:`. Written by every non-dry `--discover` run; `sync --discover` prints its path. **Measured caveat, because the printed path lies about durability:** inside `docker compose run` that path is `/app/discovery_report.org`, and only `config/` and `probe_cache.json` are mounted — `scripts/` and the root are *baked* into the image — so the pass writes the one file meant for a person somewhere it cannot be read, and `--rm` deletes it. The host copy is whatever an older run left (here: dated 2026-09-29 while the container printed its own path on 2026-10-04). Until the mount is settled, get it through with an explicit bind of the existing file: `docker compose run --rm -v "$PWD/discovery_report.org:/app/discovery_report.org" modelfisher --discover …` — binding a file that *already exists* is safe, whereas naming one that does not is how `probe_cache.json` came back a root-owned directory.
+- `discovery_report.org` — **at the project root**, not in `config/`: this file is a to-do list a person opens and works through, while `config/` holds what the gateway and the sync read (it is gitignored, and `org_report_path()` is the single place the location is decided). The file meant for a person: one `TODO` heading per lead, and the heading opens with the two links that pay off — `Claim it:` (the page's own signup/key `[[url][label]]` links, or the vendor's registered domain derived from the endpoint host when the listing named no link at all) and `Offer details:` (which page spells the offer out, chosen by who actually read it: the vendor page `--discover-official` reached, else the page that tier *opened but could not read* — recorded as `official.tried`, because a real browser sees what a static GET does not, and a person should get the address rather than the directory row; else the agent tier's one-hop page; else the listing itself, said so) — then endpoint, key variable, provenance (`[[site]] under "heading"`), verification result, quoted offer, model list and the steps above. The Jev probabilities ride along as a `Judgment:` footnote, and the vendor's own words/numbers sit under `Offer details:`. Written by every non-dry `--discover` run; `sync --discover` prints its path. **Measured caveat, because the printed path lies about durability:** inside `docker compose run` that path is `/app/discovery_report.org`, and only `config/` and `probe_cache.json` are mounted — `scripts/` and the root are *baked* into the image — so the pass writes the one file meant for a person somewhere it cannot be read, and `--rm` deletes it. The host copy is whatever an older run left (here: dated 2026-09-29 while the container printed its own path on 2026-10-04). Until the mount is settled, get it through with an explicit bind of the existing file: `docker compose run --rm -v "$PWD/discovery_report.org:/app/discovery_report.org" llmfisher --discover …` — binding a file that *already exists* is safe, whereas naming one that does not is how `probe_cache.json` came back a root-owned directory.
 - `config/discovery_report.json` — same run, machine-shaped: sites, driver/click, the thresholds used, each accepted candidate with its judgment probabilities, `endpoint_confidence`, verification result and provenance (`source_site`, `source_heading`, `discovered_on`), and every **rejected** block under `"rejected"`.
 - A rejection is data, not a lost line: `gate_checks()` returns the seven bars **with their names** (`free tier`, `openai-compatible`, `needs no payment`, `durability` / `expiry date already passed`, `not already configured`, `endpoint chosen`, `endpoint confidence`), `accept()` decides from that list and `rejected_bars()` explains from the same list, so a print line can never claim a reason the code did not check. `run_discovery(..., rejected=[])` collects them, the JSON carries them, and the Org file ends with a `* Blocks that fell under a bar` table (one row per block, its numbers beside the bar it missed). Measured on the three live seeds: 9 of 32 judged blocks dropped, and 8 of the 9 on `openai-compatible` — which is why tuning that bar against real rows is possible at all, and why `Zhipu AI` (same-vendor 0.58) is the one rejection that was a correct catch, not a threshold.
 - `config/discovered_providers.json` — only with `--discover-apply`: plain `PROVIDERS`-shaped data (`{name: {"base_url", "api_key_env"}}`) merged by `resolve_all_providers(extra=...)` on **every** later sync, so a find keeps working with no AI involved. Delete an entry to stop syncing that provider.
 
 `--discover-verify` (implied by `--discover-apply`) does one deterministic `GET {base_url}/models` per find — reachable and serving models is what separates a real endpoint from a plausible-looking one, and no key is needed for many providers.
 
-Keys: the AI layer needs **the key of at least one route** — each entry in
-`TYPESAFE["routes"]` names its own `api_key_env` (`GOMODEL_MASTER_KEY` for the gateway,
-`TYPESAFE_API_KEY` for the direct hop, `OPENROUTER_API_KEY` for the billed one), and a
-route whose variable is unset is skipped rather than tried. With no key on any route the
-phase prints one skip line naming every variable it asked for, and the sync continues
-unchanged. Each find is written up as
+Keys: the AI layer needs the key named by `TYPESAFE["api_key_env"]` — today
+`TYPESAFE_API_KEY`, TypeSafe's own key, because the request goes straight to
+`api.typesafe.ai` (it was `GOMODEL_MASTER_KEY` while the route was the gateway). Without it
+the phase prints one skip line and the sync continues unchanged. Each find is written up as
 `{PROVIDER_UPPER}_API_KEY`, which the user supplies once — from then on it is an ordinary
 provider entry that the normal pipeline probes.
 
@@ -1038,106 +962,63 @@ grep matches nothing but the word `export`, and a key that is present reads as a
 check the file's mtime against the log's: `TYPESAFE_API_KEY` was missing at 02:03 and *added*
 at 02:15, so a stale skip line was diagnosed as a permanent config gap rather than re-measured.
 Compose itself handles the `export` prefix — `docker compose run --rm --entrypoint python
-modelfisher -c 'import os; print(bool(os.getenv("TYPESAFE_API_KEY")), len(os.getenv("TYPESAFE_API_KEY") or ""))'`
+llmfisher -c 'import os; print(bool(os.getenv("TYPESAFE_API_KEY")), len(os.getenv("TYPESAFE_API_KEY") or ""))'`
 is the presence-and-length proof, which checks delivery into the container without exposing
 the secret.
 
 ### TypeSafe models (`sync_config.py` → `TYPESAFE`)
 
-Which model does the judging, and on whose host, is registry data, not code.
-`TYPESAFE = {base_url, api_key_env, model, batch_size, timeout, retries, models,
-routes}`; `discovery.py` keeps the same values as `DEFAULT_TYPESAFE` and merges the
-registry over them **at call time** (`typesafe_config()`), so a partial block — or
-none at all, as in an older `sync_config.py` — still works, and a test can point the
-layer at a fake host. `"routes"` is the ordered fallback list (next section); when it
-is absent the block's own triple is the only route, which is what an older registry
-still gets. Precedence for the model name: `TYPESAFE_MODEL` env > the route's `model`
-> `jev-latest`. The env override applies to **every** route, so it is a one-host knob
-used across all of them — a name shaped for one host 400s at the next, which is why
-the registry, not the env, normally carries the shape.
+Which model does the judging is registry data, not code. `TYPESAFE = {base_url,
+api_key_env, model, batch_size, timeout, retries, models}`; `discovery.py` keeps the
+same values as `DEFAULT_TYPESAFE` and merges the registry over them **at call time**
+(`typesafe_config()`), so a partial block — or none at all, as in an older
+`sync_config.py` — still works, and a test can point the layer at a fake host.
+Precedence for the model name: `TYPESAFE_MODEL` env > `TYPESAFE["model"]` > `jev-latest`.
+The env override exists so a candidate pin can be tried for one run without an edit.
 
 **Jev is a decision model, not a chat one** — no `/v1/chat/completions`, just `state` in and
 probabilities out. `TYPESAFE` beside `DISCOVERY` tells `discovery.py` where to send the
 judgment requests; the next section covers which host answers and what a name means there.
 
-### Which hosts answer Jev, in what order, and what a model name means there
+### Which host answers Jev, and what a model name means there
 
-Three hosts serve the one decision API from this account, and all three are now
-configured — as `TYPESAFE["routes"]`, an **ordered list of triples** tried in turn
-until one answers (`routes()` / `usable_routes()` / `_ask_on_route()` in
-`discovery.py`). A route carries `{label, base_url, api_key_env, model}` and inherits
-anything it does not name from the block itself, so the shared parts (key budget,
-timeout) are written once.
+Three hosts can carry the one decision API. **Configured today: the second** — the
+gateway's native `/v1/systemone`, live since 2026-10-18 (GoModel v0.1.99, the `jev`
+provider block written by the sync, `JEV_API_KEY` injected into the gateway container).
+The direct route (first row) still works and is the documented fallback; switching back
+means switching host, key env and model name together.
 
-Why the unit is a triple and not a host: each of these was put to the live host, and
-each wants a **different credential and a different name shape**. A fallback hop that
-re-paired the failed route's name with the next host's key would be a guess about
-something this file has already measured — so `_ask_on_route()` sends the route's own
-key with the route's own name, and nothing else carries over.
-
-| Order | Route (`label`) | Host | Key env | Name shape | Measured here |
-|---|---|---|---|---|---|
-| 1 | `gateway` | GoModel native `POST {gateway}/v1/systemone` | `GOMODEL_MASTER_KEY` | provider-qualified: `jev/jev-1.13.0`, `jev/jev-latest` | measured 2026-10-18 on v0.1.99: `jev/jev-1.13.0` answered a noul 200 (0.71), `jev/jev-latest` resolved to `jev-1.13.0`; a chat body with the same name refused with GoModel's own 400; the real batched `_judge_request` answered through the gateway (765 input tokens) |
-| 2 | `typesafe` | `https://api.typesafe.ai` (raw `POST {base}/v1/systemone`, deliberately no SDK) | `TYPESAFE_API_KEY` | a bare name: `jev-latest`, `jev-preview`, the pinned `jev-1.13.0` | `jev-1.13.0` answered one noul question for 312 input tokens; `GET /v1/models` lists only the aliases |
-| 3 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | publisher-scoped: `typesafe/jev-1.13`, `~typesafe/jev-latest` | answered 2026-10-18 as `typesafe/jev-1.13-20260917` for 312 input tokens — the third route works, it is just billed |
-
-GoModel needs **v0.1.98+** for its native `/v1/systemone`, and TypeSafe's own key in
-the *gateway's* environment (`JEV_API_KEY=${TYPESAFE_API_KEY}` in docker-compose.yml).
-The gateway is first because it is the only route that keeps the audit trail: every
-judgment lands in the gateway's usage records and its cost resolves against the
-`metadata.pricing` block on the `jev` provider's ids. The direct hops are the
-fallback, so they must not be the default. A route whose key env is unset is
-**skipped, never POSTed to** — an unauthenticated request would spend a round trip and
-print a 401 that reads like a bad key rather than an absent one. When no route has a
-key, one line names every env var the pass asked for.
-
-**A fourth shape exists and is not a route**: the passthrough
-`POST {gateway}/p/<name>/v1/systemone`, which this repo used before the native route
-existed. It is where the publisher-scoped names above were learned; it forwards exactly
-as sent, so it gets no virtual models, guardrails or caching.
+| Host | `TYPESAFE` needs | What a `model` name looks like | Measured here |
+|---|---|---|---|
+| `https://api.typesafe.ai` | `api_key_env: TYPESAFE_API_KEY` | a bare name: `jev-latest`, `jev-preview`, the pinned `jev-1.13.0` | `jev-1.13.0` answered one noul question for 312 input tokens; `GET /v1/models` lists the two aliases |
+| GoModel native `POST {gateway}/v1/systemone` (**configured**) | GoModel **v0.1.98+** and TypeSafe's own key in the *gateway's* environment (`JEV_API_KEY=${TYPESAFE_API_KEY}` in docker-compose.yml) | provider-qualified: `jev/jev-latest`, `jev/jev-1.13.0` — a bare name routes to a `jev` provider only while exactly one is configured | measured 2026-10-18 on v0.1.99: `jev/jev-1.13.0` answered a noul 200 (0.71), `jev/jev-latest` resolved to `jev-1.13.0`; a chat body with the same name refused with GoModel's own 400; the real batched `_judge_request` answered through the gateway (765 input tokens) |
+| GoModel passthrough `POST {gateway}/p/<name>/v1/systemone` | a `jev`- or `openrouter`-typed entry in `PROVIDERS` | whatever that provider serves — OpenRouter's are publisher-scoped: `typesafe/jev-1.13`, `~typesafe/jev-latest` | the route this repo used before; it is where the name shapes below came from |
 
 **The three name shapes are not interchangeable and mixing them fails loudly**: on
 `api.typesafe.ai` both `jev-1.13` and `typesafe/jev-1.13` answer `400 Unknown model`
 (measured), while through a gateway a name must also be one the gateway has been told about,
 because allowlist mode checks the `model` field of every System One body.
-`test_the_key_and_the_model_name_match_the_host_they_are_sent_to` asserts the block's own
-triple, `test_every_route_carries_the_name_shape_its_own_host_answers_to` asserts it per
-route, so a half-edited registry cannot be committed quietly.
-
-A base_url may be written with or without its version root: `https://openrouter.ai/api/v1`
-is how OpenRouter documents itself and how every `PROVIDERS` entry here is written, and
-`_route_url()` strips a trailing `/v1` before appending the endpoint, because
-`/api/v1/v1/systemone` is a 404 that reads like a dead host. `test_a_base_url_that_names_the_version_root_is_not_doubled`
-pins it. A `$VAR`/`${VAR}` in a base_url is expanded at call time, and a loopback gateway
-is rewritten to the compose service name inside a container (see "The gateway root is one
-resolver, not four").
+`test_the_key_and_the_model_name_match_the_host_they_are_sent_to` asserts the host, the key
+env and the name shape go together, so a half-edited registry cannot be committed quietly.
 
 **Why the build is pinned rather than the alias**: `jev-latest` and `jev-preview` resolve to
 `jev-1.13.0` today, and an alias moves when TypeSafe ships — a moved alias can drop a 0.61
 probability under `FREE_TIER_MIN` with no change on our side. The accept bars were tuned
-against real passes on this build, so the route's `model` names the build. One run can
+against real passes on this build, so `TYPESAFE["model"]` names the build. One run can
 disagree with no edit at all: `TYPESAFE_MODEL=jev-preview`.
 
-`--list-typesafe` answers three *different* questions per route — what the registry asks
-for, what that host lists, and what actually replied — and listing is the weak proof:
-TypeSafe's own `/v1/models` shows **only the aliases**, so a pinned build is never in it
-and `check_model()` is the proof that counts (one tiny question, and the build id from the
-response's `model` field). It walks **every** route rather than only the first, because a
-single answer cannot show a dead route and a dead first route is exactly what the fallback
-would hide; a row whose key is missing prints `off: <ENV> is not set`. Measured live inside
-`docker compose run` on 2026-10-18: all three rows answered, each for 312 input tokens, and
-the gateway row was the one named as `judging:`. `list_models(route)` normalises the
-upstream (`{"models": …}`) and gateway/OpenRouter (`{"data": […]}`) shapes to a `name`, so
-one caller works against any of the three hosts.
+`--list-typesafe` answers three *different* questions — what the registry asks for, what the
+account lists, and what actually replied — and listing is the weak proof: TypeSafe's own
+`/v1/models` shows **only the aliases**, so a pinned build is never in it and `check_model()`
+is the proof that counts (one tiny question, and the build id from the response's `model`
+field). `list_models()` normalises the upstream (`{"models": …}`) and gateway/OpenAI
+(`{"data": […]}`) shapes to a `name`, so one caller works against either host.
 
-- **OpenRouter serves the same System One API** (`typesafe/jev-1.13`,
+- **OpenRouter still serves the same System One API** (`typesafe/jev-1.13`,
   `~typesafe/jev-latest`, and even `jaredpalmer/kev-4b`) at the same $0.042/Mtok, and a
   `typesafe/jev-router` entry is listed there but **refused** by `/v1/systemone` — a router
-  that picks a model is a chat idea, and System One wants a build. It is route 3 for that
-  reason and not because it is dead: `typesafe/jev-1.13` answered 200 on 2026-10-18 as
-  `typesafe/jev-1.13-20260917` (312 input tokens). So it *works* and is billed — an account
-  with no OpenRouter subscription should keep it last, and delete it if the key goes away,
-  because a fallback that succeeds quietly moves the cost off the gateway's records.
+  that picks a model is a chat idea, and System One wants a build. Unusable on this account,
+  which has no OpenRouter subscription: no key to bill, so no gateway route either.
 - **A `jev` entry with no `base_url` defaults to `https://api.typesafe.ai`** in GoModel, and
   `"media": True` is still the non-chat gate for one: declared in config.yaml (allowlist mode
   needs the model), never probed, never folded into a chat VM, never offered to Goose/OpenCode.
@@ -1188,22 +1069,22 @@ Page driver choice (`--discover-driver`, or `DISCOVERY["driver"]` in `sync_confi
 
 Browser-family note for Guix: browser-use/Playwright cannot exec their downloaded browser build (no FHS), which is why both tiers above point at the system `chromium` binary (`CHROMIUM_BIN`).
 
-### Signing in: `modelfisher discover-login`
+### Signing in: `llmfisher discover-login`
 
 Some announcements are only visible after a login, so there is a **second, durable
-profile** — and it is deliberately not the throwaway one. `/tmp/modelfisher-render-profile`
+profile** — and it is deliberately not the throwaway one. `/tmp/llmfisher-render-profile`
 (`BROWSER_PROFILE`) stays headless, stateless and wipeable; `AUTH_PROFILE_DIR`
-(`~/.cache/modelfisher/browser`, override `MODELFISHER_BROWSER_PROFILE`) is persistent and
+(`~/.cache/llmfisher/browser`, override `LLMFISHER_BROWSER_PROFILE`) is persistent and
 holds a real session. Keeping them apart is a safety property, not tidiness: a public-page
 render must never run inside the profile that carries the user's identity, and a `/tmp`
 cleanup must never cost a login. **Neither is the user's daily `~/.config/chromium`** —
 `login_command()` always passes `--user-data-dir`, so bookmarks, extensions and existing
 logins stay out of it.
 
-`modelfisher discover-login [site]` (also `uv run discover-login`, or
+`llmfisher discover-login [site]` (also `uv run discover-login`, or
 `uv run python scripts/discovery.py`) opens `LOGIN_URLS[site]` **headed**, once, and a
 human signs in by eye. `browser_login()` then judges success by whether the profile
-*created* `Default/Cookies` — modelfisher never reads that file, so no credential enters
+*created* `Default/Cookies` — llmfisher never reads that file, so no credential enters
 the repo, `config.yaml`, the reports or the environment. Refusals are one line each and
 return `False`: no `chromium` on `PATH`, or no `$DISPLAY`/`$WAYLAND_DISPLAY` (true of
 every agent shell here, false of the desktop session on `:0` — run it from there).
@@ -1231,7 +1112,7 @@ What is different, and what is not:
 
 - **Different**: `fetch_page` sends any x.com/twitter.com host (`is_x_source`) straight
   to `read_logged_in` — a static GET of a timeline is a shell with no posts in it. It
-  refuses in one line when the profile has no `Default/Cookies` (naming `modelfisher
+  refuses in one line when the profile has no `Default/Cookies` (naming `llmfisher
   discover-login x`), prints that the browsing is read-only and which profile it used,
   and returns `""` on every refusal, so the pass continues with the other sources.
 - **Different**: `source_blocks` cuts a *post* per block (`split_posts`) instead of a
@@ -1275,7 +1156,7 @@ It is **one hop, evidence only** — the strictest boundary in this file:
 | Thing | Rule |
 |---|---|
 | Opt-in | `--discover-agent` *and* `--discover`; without `--discover` nothing in `discovery.py` loads at all. `agent_enabled()` tests `is True`, so a truthy string or a MagicMock cannot open the tier |
-| Route | `POST {gateway_root()}/v1/chat/completions` with `GOMODEL_MASTER_KEY` — the same gateway, the same key, the default `free` VM. `gateway_root()` is what makes a container-run pass reach the gateway at all (`gomodel`, not `localhost`). Deliberately *not* `api_root()`, which follows the Jev routes: one of those is api.typesafe.ai, where there is no chat route |
+| Route | `POST {GOMODEL_BASE_URL or localhost:8080}/v1/chat/completions` with `GOMODEL_MASTER_KEY` — the same gateway, the same key, the default `free` VM. Deliberately *not* `api_root()`, which follows `TYPESAFE["base_url"]` and may point at api.typesafe.ai, where there is no chat route |
 | What it may add | one labelled line of **quoted page wording** into the block's `text` (the evidence Jev reads), and `agent` provenance for the report |
 | What it may not add | a host. `urls` grows only via `extract_api_urls()` on markup **code** fetched, so a confident sentence can never put a new endpoint into the Choice Jev is offered — the same rule that keeps Jev from inventing a host |
 | Which links | `agent_links()`: only URLs already inside the block (markdown anchors, then bare URLs), only those matching `_AGENT_LINK_HINT` (docs/api/signup/pricing/console/free/promo/…), never the endpoint under judgment (its root answers JSON, it does not state terms), capped by `max_hops` |
@@ -1398,35 +1279,6 @@ the flag only removes it from the client's list. `scripts/test_sync.py::TestGoos
 (7 tests) is the spec, including "an absent `agent` never loses a pool" and the other
 agents being unchanged.
 
-**OpenCode v2 wants a different block than v1 did — and a missing per-model `limit` is a 400.**
-Measured against 2.0.27 (the Guix `opencode2-bin` package), after the user upgraded:
-the `gomodel` block must carry `npm: "@ai-sdk/openai-compatible"`, because v2's
-ModelResolver refuses a provider without an SDK package (`UnsupportedPackageError`)
-before any request is sent; it must carry **no provider-level `id`/`api`/`_generated_by`**,
-which v2 logs as "omitted unsupported legacy setting" and then dies on with
-`TypeError: Invalid URL` at `LLM.compile`; and it must carry **no `options.apiKey`**,
-because v2 does not expand `{env:...}` there — it sent the literal string and the
-gateway answered `invalid master key`, so the credential is resolved from
-`env: ["GOMODEL_MASTER_KEY"]` instead. Closed by the client's own author in dotfiles
-`7768754` (his commit message records the three measurements); until this session the
-generator still wrote the v1 shape, so a sync would have undone that hand fix.
-
-Then the prompt bug: **v2 sends `limit.output` as `max_completion_tokens`**, and with no
-`limit` in the block it chose a value above Groq's ceiling — the user's prompt failed with
-Groq's own sentence, reproduced 2026-10-20 through the gateway on
-`groq/qwen/qwen3.8-27b`: `max_completion_tokens=32000` → `` `max_completion_tokens` must
-be less than or equal to `16384` `` (`... the maximum value for ... is less than the
-context_window for this model`), while `16384` answered `PONG`. `opencode_model_limits()`
-is now the one rule, and it matches what Goose and mcode already use: a `groq/` id — or the
-bare `groq` pool, which routes only Groq legs — gets `{context: 16384, output: 4096}`;
-everything else, including heterogeneous pools such as `aa-coding`, gets
-`{context: 128000, output: 4096}`, because 4096 is the measured minimum every leg of this
-gateway accepts (see `build_minimax_entry`). v2's schema requires both keys
-(`models.<id>.limit: {context, output}`). Verified end to end after regenerating the live
-file: `opencode run -m gomodel/groq/qwen/qwen3.8-27b` → `PONG`, `-m gomodel/aa-coding` →
-`PONG2`. Spec: `scripts/test_sync.py::TestOpenCodeModelLimits` (5 tests) plus
-`test_carries_the_v2_provider_shape`.
-
 **Qoder has no provider file of its own**: its custom providers live inside `~/.qoder/settings.json` under `providers.<id>`, beside the user's own settings (`permissions`, `mcpServers`, `model.name`, a hand-added provider). So `sync_qoder` loads the file, owns exactly ONE key (`QODER_PROVIDER_ID`, plus any older key whose `baseUrl` is the gateway) and rewrites nothing else — verified live: the user's tokenharbor provider and every other block survived.
 Its `apiKey` is stored **literally** (Qoder has no `{env:VAR}` indirection — its own provider holds a literal key), which is why its AGENTS entry carries `"dotfiles": False`: a redirected copy would commit a live gateway key into the dotfiles git repo.
 
@@ -1452,7 +1304,7 @@ gemini-3.6-flash`, `gemma-4-31b-it`, `kilo/qwen/qwen3.8-27b:free`,
 in between had printed its own `✅ goose: /root/.config/... (N models)` for the
 evaporating path — two success lines that meant different things. So `run_agents` writes
 both legs and then prints one `⚠️` per agent naming the leg that did **not** reach the
-host and the host-side command that fixes it (`uv run modelfisher agents`). A
+host and the host-side command that fixes it (`uv run llmfisher agents`). A
 single-destination agent has the same trap without a second leg to compare against —
 `qoder` carries `"dotfiles": False`, so a container run updates only
 `/root/.qoder/settings.json` and leaves the host's real `settings.json` stale in
@@ -1496,7 +1348,7 @@ Sources today:
 - **`requests`' own user agent got a Cloudflare "Just a moment…" 403; a browser string got 200.** So the code presented itself as something it is not, to pass a control the vendor installed.
 - **The terms prohibit the fetch anyway**: "access[ing] the Services through programmatic or automated means", and "spiders, robots, scrapers, crawlers … to 'scrape', extract, or download data, **including AI Service names, identifiers, or versions**, from any web pages". `robots.txt` *allows* `/leaderboard/code/webdev` — when the two disagree, the terms bind. A revocable exception is granted only to public search engines.
 
-And the alternative to the costume was worse, not better: a real headless `chromium --dump-dom` of that page (the `discovery.py` driver, system binary) on this machine produced **0 bytes in 120 s** — Cloudflare's JS challenge on a Celeron/4 GB — where `requests` had answered in under a second. `browser-use` is opt-in, lives only in `discovery.py`, costs 40–110 s a page here, and the modelfisher image has no chromium at all, so it cannot run under `docker compose run` either. A heavier browser fetched *specifically to clear a bot filter* is a larger evasion, not a smaller one — and it would still breach the same clause.
+And the alternative to the costume was worse, not better: a real headless `chromium --dump-dom` of that page (the `discovery.py` driver, system binary) on this machine produced **0 bytes in 120 s** — Cloudflare's JS challenge on a Celeron/4 GB — where `requests` had answered in under a second. `browser-use` is opt-in, lives only in `discovery.py`, costs 40–110 s a page here, and the llmfisher image has no chromium at all, so it cannot run under `docker compose run` either. A heavier browser fetched *specifically to clear a bot filter* is a larger evasion, not a smaller one — and it would still breach the same clause.
 
 What replaced it is the same data with permission: [`lmarena-ai/leaderboard-dataset`](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) is arena's own publish-our-numbers dataset, **CC-BY-4.0**, and the `overall` category of its `latest` snapshot is the identical table — measured row-for-row (`claude-opus-5.5-max` 1817.84 at rank 1). `parse_arena_rows()` maps `model_name` → `name` **and** `slug` (it is the only name the dataset gives, and it is the display name the leaderboard shows) and `rating` → `evaluations.rating`, so no matching code changed. One request answers in ~0.6 s with `requests`' own user agent and no headers at all.
 
@@ -1508,7 +1360,7 @@ Measured overlap: **5 of 137** arena rows hit this config's free-tier pool (`qwe
 
 `scripts/test_sync.py::TestArenaWebdevSource` (17 tests) is the spec, including `test_the_html_scraper_is_gone` — it asserts `BROWSER_USER_AGENT`, `parse_arena_page`, `PAGE_PARSERS` and `_flight_payload` do **not** exist on the module, so the deception route cannot come back quietly.
 
-Measured live (canonical `docker compose build` → `run --entrypoint python modelfisher scripts/benchmarks.py --sources arena`):
+Measured live (canonical `docker compose build` → `run --entrypoint python llmfisher scripts/benchmarks.py --sources arena`):
 
 ```
   Benchmark: ARENA
@@ -1535,24 +1387,6 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - YAML output must be sanitized to prevent `&id`/`*id` anchor/alias spam.
 - Expand env vars (`os.path.expandvars`) for probing but write UNEXPANDED `${VAR}` to config.yaml so it stays portable.
 - A builder writes `round_robin` when it creates a list VM, and **the benchmark step then re-ranks and re-strategises it to `VM_STRATEGY_DEFAULT` (`failover`) for EVERY list VM whose targets any configured ranking covers** — `VM_RANKING_DEFAULT` (today `["aa-coding", "aa-intelligence"]`) applies to all of them, while `VM_BENCHMARK_RANKING` is for naming a ranking for one specific VM. `VM_BENCHMARK_RANKING` is currently `{}`, so it is `VM_RANKING_DEFAULT` that decides strategy, not that map — measured: a full sync flipped six cross-provider family pools (`gpt-oss-120b`, `gpt-oss-20b`, `qwen3.8-27b`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`, `glm-4.7-flash`) from `round_robin` to `failover` with no `VM_BENCHMARK_RANKING` entry involved. A *scoped* run (`--providers x`) prints `ranking 'aa-coding' was not computed this run, skipping` and leaves strategies alone, which is why the flip only shows up after a whole sync. Benchmark VMs use `failover`. **`-image` pools are always `round_robin`** — the images endpoint documents no failover — and `apply_vm_rankings()` must therefore never touch one; it is kept out by name (`build_image_vms` runs after the benchmark sync and re-asserts the strategy anyway).
-- **A host-side run with no benchmark key silently de-ranks the live config, and the
-  pools it breaks are exactly the ones every run rebuilds.** The keys live in `.env`,
-  which **compose** injects via `env_file` — a `uv run …` in a shell that never sourced
-  `.env` therefore has `AA_API_KEY` unset, prints `⚠️  aa: AA_API_KEY not set, skipping.`
-  and *continues*. Continuing is the damage: `apply_vm_rankings()` skips any VM whose
-  ranking "was not computed this run", so such a VM keeps the `round_robin` its builder
-  wrote when it created it. Measured 2026-10-18: the host-side discovery pass after a
-  container sync left **19 of 37 pools at `round_robin`** — all 19 `[cross-provider]`
-  family pools, because step 3 rebuilds those on *every* run, while a per-provider VM is
-  rewritten only when its provider is synced and so kept its older `failover`. No target
-  set changed (`free` 93 → 93), the gateway reloaded it, and `git diff --stat` showed 48
-  insertions / 48 deletions — noise. **Check a config by strategy, not by membership:**
-  `rg -c 'strategy: round_robin' config/config.yaml` (0 is the ranked answer today; the
-  `-image` pools are the one legitimate `round_robin` population, and there are 0 of
-  those right now). The repair is the canonical **unscoped** `docker compose run --rm
-  modelfisher`: resume state means it re-probes almost nothing, yet the benchmark step does
-  not depend on the provider fetches, so all 19 came back `failover` in one pass. Do not
-  "repair" it with a scoped `--providers` run — that is the still-open narrowing bug (#56).
 - **A generator never enters a chat path**: `split_models` → `filter_chat` drops it, so it is not probed *as chat*, not in `free`/per-provider/cross/benchmark/multimodal pools, and not in any client's model list — while STILL declared in `providers.<name>.models` with `metadata.modes: [image_generation]`, because allowlist mode checks the `model` field of an image body too. `image_pool_violations()` re-checks the whole finished config on every `save_config` and prints what broke rather than trusting the builders. GoModel does not enforce this for us: its docs state that modes/categories "drive dashboard grouping only — routing never blocks on them", so `/v1/chat/completions` will happily forward an image model.
 - **Being a generator is not evidence it can draw**: pooling additionally needs a fresh verdict in `probe_cache.json → images.<provider>.<model>` (`--probe-images`, 30-day TTL). A name read put 19 generators that answer `400`/`429` into *every* `-image` pool, and with no failover on that endpoint that is one failed draw in N. Declaration stays (the route may work later); only the pool waits for a picture. See rule 4 of "Image-generation models".
 - **A resumed sync re-reads no listing**, so capability changes that depend on a provider's `/models` payload (image detection is the case that found this) show up as zero until `--start-over`. Not a bug in the detection — a property of resume state; `--fresh` additionally discards the probe cache.
@@ -1561,9 +1395,8 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - Legacy scripts (`cloudflare_sync.py`, `google_sync.py`, `groq_sync.py`, `zai_sync.py`, `common.py`, `openai_generic_sync.py`, `aa_sync.py`, `opencode_sync.py`) are superseded and should be deleted/ignored.
 - `--probe-multimodal` and `--probe-multimodal-all` flags control multimodal VM construction (see "Multimodal detection" section above).
 - **Client model names**: `collect_model_ids` builds `<provider>/<id>` but does NOT double-prefix an id that already starts with its provider (`openrouter/free` stays `openrouter/free`). Measured against the live gateway: it answers both `openrouter/free` and `openrouter/openrouter/free` (a built-in router alias plus the plain join), so the dedupe is what keeps that name valid. Two entries in the current list are dead for a different reason — `groq/compound`, `groq/compound-mini` come from Groq's own listing and 404 upstream in **both** spellings, so they are stale provider data, not a naming bug. Re-syncing `groq` is the fix.
-- The AI layer is never implicit: nothing outside `--discover` calls Jev or a browser, and a missing key (every route names its own `api_key_env` in `TYPESAFE["routes"]`; a route with no key is skipped, and with no usable route at all the pass prints one line naming them) degrades to a skip line rather than an error. Persisted finds are plain config data precisely so the default path stays deterministic. Note the split: **Jev asks the gateway first and falls back to the vendor hosts, the optional chat reader never leaves the gateway** — `--discover-agent` posts to `gateway_root()/v1/chat/completions` with `GOMODEL_MASTER_KEY`, because chat is what the gateway serves and a Jev route that points at `api.typesafe.ai` has no chat route at all. A fallback that succeeds quietly also moves the cost off the gateway's audit trail, which is why `_report_usage()` prints the answering route's `label` on every request.
-- **GoModel loads `config.yaml` at start and on `gomodel --reload` — and modelfisher now runs that reload for you.** Every write path ends in `reload_after_write()` (see "Gateway auto-reload"), so a sync no longer leaves its own output unread. What still needs a manual `docker restart <gomodel>`: anything a reload does *not* re-read — `PORT`, `PID_FILE`, `GOMODEL_DEMO_MODE`, and environment changes that are not in `.env`. A `400 no provider found for provider type: jev` from the System One passthrough is the classic *stale-config* answer (it named exactly that before the auto-reload existed): ask the gateway to reload before you doubt the key.
-- **The gateway's root is not one string, and no domain may answer it on its own** — `http://localhost:8080` on the host, `http://gomodel:8080` inside `docker compose run`, where localhost is *refused* (measured). `sync.gateway_root()` is the single resolver, applied at every place that **calls** the gateway (image CLI, `--probe-images`, the Jev routes, the `--discover-agent` reader) and never at a place that **writes** a client config (`agents.py`: its `baseUrl` is read on the host, where `gomodel` does not resolve). A per-domain `DEFAULT_*_GATEWAY` constant is the bug that made a container pass fail quietly — `test_the_gateway_root_is_resolved_in_one_place` asserts those names stay gone. See "The gateway root is one resolver, not four".
+- The AI layer is never implicit: nothing outside `--discover` calls Jev or a browser, and a missing key (`TYPESAFE["api_key_env"]`, so `TYPESAFE_API_KEY` today — TypeSafe's own, since the judgment goes straight to `api.typesafe.ai`) degrades to a skip line rather than an error. Persisted finds are plain config data precisely so the default path stays deterministic. Note the split: **Jev is direct, the optional chat reader is not** — `--discover-agent` still posts to your gateway with `GOMODEL_MASTER_KEY`, because chat is what the gateway serves.
+- **GoModel loads `config.yaml` at start and on `gomodel --reload` — and llmfisher now runs that reload for you.** Every write path ends in `reload_after_write()` (see "Gateway auto-reload"), so a sync no longer leaves its own output unread. What still needs a manual `docker restart <gomodel>`: anything a reload does *not* re-read — `PORT`, `PID_FILE`, `GOMODEL_DEMO_MODE`, and environment changes that are not in `.env`. A `400 no provider found for provider type: jev` from the System One passthrough is the classic *stale-config* answer (it named exactly that before the auto-reload existed): ask the gateway to reload before you doubt the key.
 - **Media providers need their entry in config.yaml even though nothing chats to them** — allowlist mode (`CONFIGURED_PROVIDER_MODELS_MODE=allowlist`) checks the `model` field of a passthrough body against the caller's allowlist. Declare the model, create no VM.
 - **A client-only provider gets no VM at all** — `"client_only": True` means the `providers.<name>` block is written (allowlist mode needs it) and *nothing else is*: no `<name>` VM, no `<name>-agent` VM, no `free` targets, no goose/qoder model list. `sync_provider` prunes a stale `<name>` VM left by an older run rather than refreshing it, so a `config.yaml` written before the rule heals on the next sync. The models reach the user through that client's own config, written by `agents.py`.
 - **`aggregate_vm_excluded` is the *other* confinement, and the two are not interchangeable** — it keeps the `<name>` VM (round_robin) and writes that VM into every client's model list, while `client_only` kills both. Measured live on Zen, because it matters which one to declare: **6 of its 7 caught `-free` ids answer `403 "OpenCode's free tier can only be used from within OpenCode"` through the gateway**, so for Zen only `client_only` gives a working model list, and `aggregate_vm_excluded` gives a pool that fails 6 calls in 7. Ask the endpoint before choosing; the difference is upstream's, not something a listing can say.
@@ -1587,6 +1420,6 @@ Maps list-based VM sources to a ranking spec `"<benchmark>-<ranking>"` (e.g. `{"
 - **Expiry as a data field, not a code path**: `"expires"` + `"campaign"` on any `PROVIDERS` entry turn a time-limited free offer into a self-removing provider. Filtering happens only inside `resolve_all_providers()`, so the sync, the VM builders, the agent writer and the stale-provider purge all inherit it without knowing about it. See "Temporary campaigns and media providers" for the rule details.
 - **Media ≠ chat, and the distinction is enforced in one predicate**: `"media": True` (e.g. `gmi-image`) keeps a provider out of probing, out of every virtual model and out of the chat clients' model lists — while STILL being written to config.yaml, because allowlist mode checks the `model` field of a passthrough body. `is_media()` → `is_vm_excluded()` is the chain; `build_gomodel_provider()` in agents.py gates on it too, which is what dropped opencode from 99 to 90 models.
 - **Declared metadata is passed through**: a `"metadata"` block on a hardcoded model reaches config.yaml verbatim (`model_config_entry()` in providers.py). `metadata.modes: [image_generation]` is what makes `/v1/models` advertise an image model as an image model rather than a chat one.
-- **Two routes, one command**: `scripts/images.py` (`uv run modelfisher image "a red fox"`) picks the gateway's documented `/v1/images/generations` for a generator the sync *caught* (`--target free-image`, `gemini-image`, `gemini/gemini-3-pro-image`), and keeps GoModel's **passthrough** `/p/{provider}/…` for a declared *media* provider (`--target gmi-image`) — because that endpoint forwards an OpenAI-shaped body and GMI's media API wants its parameters under `"payload"`. `hy-image.el` in $DOTFILES is the Emacs client for the passthrough half only (submit → poll → curl → display, plus a gptel tool); it has no `-image`-pool route yet.
+- **Two routes, one command**: `scripts/images.py` (`uv run llmfisher image "a red fox"`) picks the gateway's documented `/v1/images/generations` for a generator the sync *caught* (`--target free-image`, `gemini-image`, `gemini/gemini-3-pro-image`), and keeps GoModel's **passthrough** `/p/{provider}/…` for a declared *media* provider (`--target gmi-image`) — because that endpoint forwards an OpenAI-shaped body and GMI's media API wants its parameters under `"payload"`. `hy-image.el` in $DOTFILES is the Emacs client for the passthrough half only (submit → poll → curl → display, plus a gptel tool); it has no `-image`-pool route yet.
 - **Emacs here is `emacs -nw`, so "display the image" needs an external renderer**: the GUI branch uses `create-image` inline; the terminal branch shells out to `chafa` and re-applies the ANSI escapes with `ansi-color-apply-on-region`. The PNG is written to disk either way, so a missing renderer costs a picture in the minibuffer message, not the work.
-- **Verified end to end** (not assumed): sync → config.yaml with `modes` → `docker restart` of the gateway → `/v1/models` listing `gmi-image/hy-image-v3.5-preview` → `modelfisher image` → a 6.8 MB 2304×1728 PNG → the same generation from the live `emacs -nw` session → 5.75 MB 2720×1520 PNG in `~/Pictures/hy-image/`.
+- **Verified end to end** (not assumed): sync → config.yaml with `modes` → `docker restart` of the gateway → `/v1/models` listing `gmi-image/hy-image-v3.5-preview` → `llmfisher image` → a 6.8 MB 2304×1728 PNG → the same generation from the live `emacs -nw` session → 5.75 MB 2720×1520 PNG in `~/Pictures/hy-image/`.

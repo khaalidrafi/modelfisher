@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for ModelFisher sync scripts.
+"""Tests for LLMFisher sync scripts.
 
 Run with: uv run python -m pytest scripts/test_sync.py -v
 """
@@ -83,18 +83,6 @@ from agents import (
     sync_minimax,
     MINIMAX_PROVIDER_ID,
     build_minimax_entry,
-    # cline
-    sync_cline,
-    CLINE_PROVIDER_ID,
-    build_cline_entry,
-    # kilo code
-    sync_kilocode,
-    KILOCODE_PROVIDER_ID,
-    build_kilocode_entry,
-    # devin
-    sync_devin,
-    build_devin_models,
-    DEVIN_MODELS_FILE_ENV,
     # registry
     run_agents,
 )
@@ -408,7 +396,7 @@ class TestKeylessProvider:
     and llm7.io keyless *per id* — all of them with the Authorization header
     absent entirely.
 
-    modelfisher could not catch any of them, for two separate reasons, and both are
+    llmfisher could not catch any of them, for two separate reasons, and both are
     the point of these tests:
 
       1. an empty key env made `sync_provider` print "<ENV> not set, skipping" and
@@ -962,12 +950,8 @@ class TestResolveProvider:
         assert result["write_url"] is False
 
     def test_custom_type(self):
-        # A synthetic self-hosted ollama server: this fixture proves the
-        # "type" key passthrough only. The real registry entry is
-        # "ollama-cloud", which is deliberately declared "openai" — see
-        # test_campaign.py::test_ollama_cloud_is_declared_openai_not_ollama.
-        cfg = {"type": "ollama", "base_url": "http://localhost:11434/v1"}
-        result = resolve_provider("ollama-selfhost", cfg, {})
+        cfg = {"type": "ollama", "base_url": "https://ollama.com/v1"}
+        result = resolve_provider("ollama-cloud", cfg, {})
         assert result["gomodel_type"] == "ollama"
         assert result["is_builtin"] is True
         assert result["write_url"] is True
@@ -1504,7 +1488,9 @@ class TestBuildGoModelProvider:
             },
         }
         result = build_gomodel_provider(config)
+        assert result["id"] == "gomodel"
         assert result["name"] == "GoModel"
+        assert result["api"] == "openai"
         assert "groq/llama-3.1-8b" in result["models"]
         assert "gemini/gemini-2.0-flash" in result["models"]
 
@@ -1544,84 +1530,11 @@ class TestBuildGoModelProvider:
         result = build_gomodel_provider(config)
         assert result["models"] == {}
 
-    def test_carries_the_v2_provider_shape(self) -> None:
-        """OpenCode 2.0.27 is not backward-compatible with the v1 block.
-
-        Measured 2026-10-20 by the client's own author (dotfiles 7768754): v2
-        requires `npm`, treats provider-level `id`/`api`/`_generated_by` as
-        "unsupported legacy setting" (dropped, then `TypeError: Invalid URL`
-        at LLM.compile), and does not expand `{env:...}` inside `options`, so
-        `apiKey` reached the gateway literally and was answered `invalid master
-        key`. The working shape is this one — npm + env + baseURL + models.
-        """
+    def test_env_and_base_url(self):
         result = build_gomodel_provider({})
-        assert result["npm"] == "@ai-sdk/openai-compatible"
         assert result["env"] == ["GOMODEL_MASTER_KEY"]
-        assert result["options"] == {"baseURL": "http://localhost:8080/v1"}
-        assert "id" not in result
-        assert "api" not in result
-        assert "_generated_by" not in result
-
-
-# --------------------------------------------------------------------------- #
-# opencode v2: a declared `limit` is what keeps max_completion_tokens legal
-# --------------------------------------------------------------------------- #
-
-class TestOpenCodeModelLimits:
-    """v2 sends the model's `limit.output` as `max_completion_tokens`.
-
-    With no `limit` in the block it picked a value above Groq's ceiling, and the
-    user's prompt died with Groq's own sentence — reproduced through the gateway
-    on 2026-10-20 against groq/qwen/qwen3.8-27b:
-
-      400 `max_completion_tokens` must be less than or equal to `16384`,
-      the maximum value for `max_completion_tokens` is less than the
-      `context_window` for this model
-
-    with `max_completion_tokens=32000`; 16384 answered PONG. The numbers are the
-    ones Goose and mcode already use for this same gateway: Groq's 16384 ceiling
-    and an output cap of 4096, the measured minimum across the gateway's legs
-    (groq/allam caps there — see build_minimax_entry). Both keys are required by
-    v2's schema (models.<id>.limit: {context, output}).
-    """
-
-    def test_a_groq_model_carries_groqs_own_ceiling(self):
-        config = {"providers": {"groq": {"models": [{"id": "qwen/qwen3.8-27b"}]}}}
-        m = build_gomodel_provider(config)["models"]["groq/qwen/qwen3.8-27b"]
-        assert m["limit"] == {"context": 16384, "output": 4096}
-
-    def test_a_non_groq_model_carries_the_gateway_default(self):
-        config = {"providers": {"gemini": {"models": [{"id": "gemini-3.8-flash"}]}}}
-        m = build_gomodel_provider(config)["models"]["gemini/gemini-3.8-flash"]
-        assert m["limit"] == {"context": 128000, "output": 4096}
-
-    def test_a_pool_carries_the_safe_output_cap(self):
-        """A pool is heterogeneous — `aa-coding` routes through Groq legs — and
-        the client's cap is the one every leg has to accept."""
-        config = {"providers": {}, "virtual_models": [{"source": "aa-coding"}]}
-        m = build_gomodel_provider(config)["models"]["aa-coding"]
-        assert m["limit"] == {"context": 128000, "output": 4096}
-
-    def test_the_bare_groq_pool_is_a_groq_pool(self):
-        config = {
-            "providers": {"groq": {"models": [{"id": "a"}]}},
-            "virtual_models": [{"source": "groq"}],
-        }
-        m = build_gomodel_provider(config)["models"]["groq"]
-        assert m["limit"] == {"context": 16384, "output": 4096}
-
-    def test_every_model_has_both_limit_keys(self):
-        config = {
-            "providers": {
-                "groq": {"models": [{"id": "a"}]},
-                "gemini": {"models": [{"id": "b"}]},
-            },
-            "virtual_models": [{"source": "free"}],
-        }
-        models = build_gomodel_provider(config)["models"]
-        assert models
-        for mid, entry in models.items():
-            assert set(entry["limit"]) == {"context", "output"}, mid
+        assert result["options"]["apiKey"] == "{env:GOMODEL_MASTER_KEY}"
+        assert result["options"]["baseURL"] == "http://localhost:8080/v1"
 
 
 # --------------------------------------------------------------------------- #
@@ -1756,7 +1669,7 @@ class TestSyncOpencodeConfig:
         assert "gomodel" in result["provider"]
 
     def test_stale_autogen_providers_removed(self, gomodel_config, tmp_path):
-        """Entries generated by modelfisher (legacy localhost or new tag) are removed."""
+        """Entries generated by llmfisher (legacy localhost or new tag) are removed."""
         oc_path = tmp_path / "opencode.jsonc"
         oc_path.write_text(json.dumps({
             "provider": {
@@ -1766,7 +1679,7 @@ class TestSyncOpencodeConfig:
                                     "baseURL": "http://localhost:8080/v1"}},
                 # New-style tagged — should be removed
                 "anthropic": {"id": "anthropic", "api": "openai",
-                              "_generated_by": "modelfisher",
+                              "_generated_by": "llmfisher",
                               "options": {"apiKey": "x",
                                           "baseURL": "http://localhost:8080/v1"}},
                 # User provider (non-localhost, no tag) — must be preserved
@@ -1871,7 +1784,7 @@ class TestSyncOpencodeZen:
     def test_names_the_chat_free_ids_and_nothing_else(self, zen_config):
         zen = build_zen_provider(zen_config)
         assert sorted(zen["models"]) == ["mimo-v2.5-free", "nemotron-3-ultra-free"]
-        assert zen["_generated_by"] == "modelfisher"
+        assert zen["_generated_by"] == "llmfisher"
 
     def test_it_names_ids_only_because_zen_has_no_single_endpoint(self, zen_config):
         """No npm, no baseURL: overriding Zen's per-model routing is the bug."""
@@ -3202,169 +3115,6 @@ class TestQoderSync:
         assert not (tmp_path / "dotfiles" / ".qoder" / "settings.json").exists()
 
 
-class TestClineSync:
-    """Cline uses a Cline-schema providers.json; we own one key, keep the rest."""
-
-    def _existing(self, path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({
-            "version": 1,
-            "lastUsedProvider": "cline",
-            "modes": {},
-            "providers": {"cline": {"settings": {
-                "provider": "cline", "auth": {"accessToken": "workos:xxx"},
-                "model": "some-cline-model"}}},
-        }, indent=2))
-        return path
-
-    def test_merges_and_preserves_user_provider(self, gomodel_config, tmp_path,
-                                                monkeypatch):
-        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
-        out = self._existing(tmp_path / ".cline" / "data" / "settings" / "providers.json")
-        sync_cline(gomodel_config, out, {})
-
-        data = json.loads(out.read_text())
-        assert "cline" in data["providers"]            # user's OAuth entry survives
-        assert data["lastUsedProvider"] == "cline"     # their choice survives
-        entry = data["providers"][CLINE_PROVIDER_ID]["settings"]
-        assert entry["provider"] == "gomodel"
-        assert entry["baseUrl"] == "http://localhost:8080/v1"
-        assert entry["apiKey"] == "gm-key"
-        assert entry["model"] == "free"
-        assert entry["protocol"] == "openai-chat"
-        assert entry["client"] == "openai-compatible"
-        assert entry["modelCatalog"]["url"] == "http://localhost:8080/v1/models"
-        assert data["providers"][CLINE_PROVIDER_ID]["tokenSource"] == "manual"
-
-    def test_stale_gateway_entry_replaced_not_duplicated(self, gomodel_config,
-                                                         tmp_path, monkeypatch):
-        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
-        out = self._existing(tmp_path / "providers.json")
-        data = json.loads(out.read_text())
-        data["providers"]["old"] = {"settings": {"baseUrl": "http://localhost:8080/v1"}}
-        out.write_text(json.dumps(data))
-        sync_cline(gomodel_config, out, {})
-        providers = json.loads(out.read_text())["providers"]
-        assert "old" not in providers
-        assert CLINE_PROVIDER_ID in providers
-
-    def test_unparseable_is_backed_up_and_refused(self, gomodel_config, tmp_path,
-                                                  monkeypatch):
-        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
-        out = self._existing(tmp_path / "providers.json")
-        original = '{"providers": {'
-        out.write_text(original)
-        with pytest.raises(RuntimeError, match="does not parse"):
-            sync_cline(gomodel_config, out, {})
-        assert out.read_text() == original
-        assert len(list(tmp_path.glob("providers.json.bak.*"))) == 1
-
-    def test_dry_run_writes_nothing(self, gomodel_config, tmp_path, monkeypatch):
-        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
-        out = self._existing(tmp_path / "providers.json")
-        before = out.read_text()
-        result = sync_cline(gomodel_config, out, {}, dry_run=True)
-        assert "[DRY RUN]" in result
-        assert out.read_text() == before
-
-
-class TestKilocodeSync:
-    """Kilo Code uses an OpenCode-style provider map in kilo.json."""
-
-    def _existing(self, path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({
-            "$schema": "https://app.kilo.ai/config.json",
-            "model": "my-provider/my-model",
-            "provider": {"my-provider": {"options": {"baseURL": "https://x/v1"},
-                                         "models": {"my-model": {"name": "M"}}}},
-        }, indent=2))
-        return path
-
-    def test_merges_and_preserves_user_settings(self, gomodel_config, tmp_path,
-                                                monkeypatch):
-        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
-        out = self._existing(tmp_path / ".config" / "kilo" / "kilo.json")
-        sync_kilocode(gomodel_config, out, {})
-
-        data = json.loads(out.read_text())
-        assert "my-provider" in data["provider"]        # user's provider survives
-        assert data["model"] == "my-provider/my-model"  # their choice survives
-        entry = data["provider"][KILOCODE_PROVIDER_ID]
-        assert entry["options"]["baseURL"] == "http://localhost:8080/v1"
-        assert entry["options"]["apiKey"] == "gm-key"
-        assert set(entry["models"]) == {"groq/m1", "free"}
-        assert entry["models"]["groq/m1"]["limit"] == {"context": 16384, "output": 4096}
-        assert entry["models"]["free"]["limit"] == {"context": 128000, "output": 16384}
-
-    def test_default_model_only_when_absent(self, gomodel_config, tmp_path,
-                                            monkeypatch):
-        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
-        out = tmp_path / "kilo.json"                    # no existing file
-        sync_kilocode(gomodel_config, out, {})
-        assert json.loads(out.read_text())["model"] == "gomodel/free"
-
-    def test_stale_gateway_entry_replaced_not_duplicated(self, gomodel_config,
-                                                         tmp_path, monkeypatch):
-        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
-        out = self._existing(tmp_path / "kilo.json")
-        data = json.loads(out.read_text())
-        data["provider"]["old"] = {"options": {"baseURL": "http://localhost:8080/v1"}}
-        out.write_text(json.dumps(data))
-        sync_kilocode(gomodel_config, out, {})
-        providers = json.loads(out.read_text())["provider"]
-        assert "old" not in providers
-        assert KILOCODE_PROVIDER_ID in providers
-
-    def test_unparseable_is_backed_up_and_refused(self, gomodel_config, tmp_path,
-                                                  monkeypatch):
-        monkeypatch.setenv("GOMODEL_MASTER_KEY", "gm-key")
-        out = self._existing(tmp_path / "kilo.json")
-        original = '{"provider": {'
-        out.write_text(original)
-        with pytest.raises(RuntimeError, match="does not parse"):
-            sync_kilocode(gomodel_config, out, {})
-        assert out.read_text() == original
-        assert len(list(tmp_path.glob("kilo.json.bak.*"))) == 1
-
-
-class TestDevinSync:
-    """Devin air-gapped models.json (schema v0) — key by env NAME, never literal."""
-
-    def test_build_shape_matches_strict_v0_schema(self, gomodel_config):
-        data = build_devin_models(gomodel_config, ["groq/m1", "free", "multimodal"])
-        assert data["schema_version"] == 0
-        assert len(data["models"]) == 3
-        first = data["models"][0]
-        assert first["name"] == "groq/m1"
-        assert first["base_url"] == "http://localhost:8080/v1"
-        assert first["api_key"] == {"env": "GOMODEL_MASTER_KEY"}
-        assert first["api"] == "chat_completions"
-        assert first["max_context_tokens"] == 16384      # groq cap
-        assert first["default"] is True
-        assert "api_key_value" not in first               # no inline key
-        assert all("env" in m["api_key"] for m in data["models"])
-        assert sum(1 for m in data["models"] if m.get("default")) == 1
-        free = data["models"][1]
-        assert free["max_context_tokens"] == 128000
-        mm = data["models"][2]
-        assert "vision" in mm["capabilities"]
-
-    def test_writes_file_with_no_literal_key(self, gomodel_config, tmp_path):
-        out = tmp_path / ".config" / "devin" / "models.json"
-        result = sync_devin(gomodel_config, out, {})
-        assert out.exists() and "(2 models" in result
-        raw = out.read_text()
-        assert "GOMODEL_MASTER_KEY" in raw          # env name present
-        assert "gm-key" not in raw                  # no literal key anywhere
-        assert json.loads(raw)["schema_version"] == 0
-
-    def test_dry_run_writes_nothing(self, gomodel_config, tmp_path):
-        out = tmp_path / "models.json"
-        result = sync_devin(gomodel_config, out, {}, dry_run=True)
-        assert "[DRY RUN]" in result and not out.exists()
-
-
 class TestDotfilesRedirect:
     def test_global_redirect_by_default(self, gomodel_config, tmp_path, monkeypatch):
         """DOTFILES_DIR set → agents write DOTFILES_DIR/.config/<rel> (plus the
@@ -3426,7 +3176,7 @@ class TestDotfilesRedirect:
         run_agents(gomodel_config, selected=["goose"])
         out = capsys.readouterr().out
         assert "container-local" in out
-        assert "uv run modelfisher agents" in out
+        assert "uv run llmfisher agents" in out
         assert str(container_home) in out  # names the leg that did not arrive
         # Both legs are still written — the warning is about who can read them.
         assert (tmp_path / "dotfiles" / ".config" / "goose"
@@ -3493,7 +3243,7 @@ class TestDotfilesRedirect:
                             + " (1 models)")
         run_agents(gomodel_config, selected=["qoder"])
         out = capsys.readouterr().out
-        assert "container-local" in out and "uv run modelfisher agents" in out
+        assert "container-local" in out and "uv run llmfisher agents" in out
 
     def test_per_agent_opt_out(self, gomodel_config, tmp_path, monkeypatch):
         """'dotfiles': False opts an agent out of the global redirect."""
@@ -3802,57 +3552,6 @@ class TestSyncProviderNoProbe:
                 "probe_url": "https://opencode.ai/zen/v1", "write_url": True,
                 "key_env": "OPENCODE_API_KEY"}
 
-    def test_a_fetch_failure_prints_the_providers_own_reason(self, monkeypatch, tmp_path,
-                                                              capsys):
-        """A 401 must say WHY, because "expired" and "missing" need opposite fixes.
-
-        Measured 2026-10-19: Zen answered this body, and the sync printed only
-        `Auth failed: HTTP 401`, so a dead key read as an absent one and the
-        reader went looking in .env instead of at the console.
-        """
-        import providers as sync_mod
-        import requests
-
-        class Resp:
-            status_code = 401
-            text = '{"error":{"message":"expired"}}'
-
-            def json(self):
-                return {"error": {"code": "api_key_expired",
-                                  "message": "This API key has expired. "
-                                             "Create a new API key in OpenCode Console"}}
-
-        resp = Resp()
-        boom = requests.exceptions.HTTPError("Auth failed: HTTP 401", response=resp)
-        monkeypatch.setattr(sync_mod, "fetch_models", lambda *a, **k: (_ for _ in ()).throw(boom))
-        monkeypatch.setattr(sync_mod, "get_hardcoded_models", lambda n: None)
-        monkeypatch.setattr(sync_mod, "PROVIDERS", {"opencode": {"free_suffix": "-free"}})
-        monkeypatch.setenv("OPENCODE_API_KEY", "a-real-looking-key")
-
-        sync_mod.sync_provider("opencode", self._prov(),
-                               {"providers": {}, "virtual_models": []},
-                               {"entries": {}}, self._args(tmp_path))
-        out = capsys.readouterr().out
-        assert "This API key has expired" in out
-
-    def test_the_reason_helper_invents_nothing_when_there_is_no_body(self):
-        """An empty string, not a guess: a transport error has no vendor sentence."""
-        import providers as sync_mod
-        import requests
-
-        assert sync_mod.fetch_failure_reason(ValueError("connection reset")) == ""
-
-        class Bare:
-            status_code = 503
-
-            def json(self):
-                raise ValueError("not json")
-            text = "Service Unavailable"
-
-        assert sync_mod.fetch_failure_reason(
-            requests.exceptions.HTTPError("x", response=Bare())) == "Service Unavailable"
-
-
     def _run(self, monkeypatch, tmp_path, dry_run=False, entry=None):
         import providers as sync_mod
         models = [
@@ -3879,7 +3578,7 @@ class TestSyncProviderNoProbe:
                 {"source": "free", "description": "all free", "strategy": "failover",
                  "targets": [{"model": "opencode/stale-free"},
                              {"model": "groq/m1"}]},
-                # A VM an older modelfisher wrote for this provider. Whether a sync
+                # A VM an older llmfisher wrote for this provider. Whether a sync
                 # keeps it or prunes it is exactly what the two flags decide.
                 {"source": "opencode", "description": "All opencode models",
                  "strategy": "round_robin",
@@ -4094,21 +3793,21 @@ class TestNormalizeModelIdComprehensive:
 class TestCliDispatcher:
     def test_unknown_command_exits(self, capsys):
         import cli
-        with patch.object(sys, "argv", ["modelfisher", "bogus"]):
+        with patch.object(sys, "argv", ["llmfisher", "bogus"]):
             with pytest.raises(SystemExit):
                 cli.main()
         assert "Unknown command: bogus" in capsys.readouterr().out
 
     def test_help_prints_usage(self, capsys):
         import cli
-        with patch.object(sys, "argv", ["modelfisher", "--help"]):
+        with patch.object(sys, "argv", ["llmfisher", "--help"]):
             cli.main()
-        assert "usage: modelfisher" in capsys.readouterr().out
+        assert "usage: llmfisher" in capsys.readouterr().out
 
     def test_dispatches_to_module_main(self, monkeypatch, capsys):
         import cli
         called = {}
-        monkeypatch.setattr(sys, "argv", ["modelfisher", "agents", "--dry-run"])
+        monkeypatch.setattr(sys, "argv", ["llmfisher", "agents", "--dry-run"])
 
         import agents
         def fake_main():
@@ -4116,7 +3815,7 @@ class TestCliDispatcher:
             called["module"] = "agents"
         monkeypatch.setattr(agents, "main", fake_main)
         cli.main()
-        assert called == {"argv": ["modelfisher agents", "--dry-run"], "module": "agents"}
+        assert called == {"argv": ["llmfisher agents", "--dry-run"], "module": "agents"}
 
     def test_sync_alias_runs_sync_main(self, monkeypatch):
         import cli
@@ -4219,7 +3918,7 @@ def frame(stream: int, text: str) -> bytes:
     return bytes([stream, 0, 0, 0]) + len(raw).to_bytes(4, "big") + raw
 
 
-GATEWAY_CONTAINER = [{"Id": "abc123def", "Names": ["/modelfisher-gomodel-1"],
+GATEWAY_CONTAINER = [{"Id": "abc123def", "Names": ["/llmfisher-gomodel-1"],
                       "State": "running"}]
 
 
@@ -4300,7 +3999,7 @@ class TestGatewayReload:
 
         api, calls = docker_api([
             (("GET", "/containers/json"),
-             [{"Id": "zzz", "Names": ["/modelfisher-modelfisher-run-1"], "State": "running"}]),
+             [{"Id": "zzz", "Names": ["/llmfisher-llmfisher-run-1"], "State": "running"}]),
         ])
         assert reload_gateway(api=api) is False
         assert len(calls) == 1                     # no exec was ever attempted
@@ -4426,13 +4125,13 @@ class TestGooseGatewayOnly:
     it was plainly wrong: `tokenharbor` no longer exists anywhere in the gateway
     (its own 404 enumerates every model it serves and tokenharbor is in none of
     them), `opencode` is a client-only provider this repo deliberately keeps out
-    of goose, and the two providers modelfisher catches now (kilo, ollama-cloud)
+    of goose, and the two providers llmfisher catches now (kilo, ollama-cloud)
     were missing entirely.
 
     So the map was stale in both directions at once, and "fix it in both
     $DOTFILES and the live path" only ever patched the copy. These tests pin the
     rule that stops it drifting again: goose reaches models through the gateway,
-    and the gateway's model list is the one modelfisher writes."""
+    and the gateway's model list is the one llmfisher writes."""
 
     CONFIG = {
         "providers": {
@@ -4735,39 +4434,6 @@ class TestSyncMinimaxCode:
         assert AGENTS["minimax"].get("dotfiles") is False
 
 
-class TestClineAndKilocodeRegistration:
-    """Both new agents are registered and keep their literal keys out of git."""
-
-    def test_both_registered_with_default_outputs(self):
-        from agents import AGENT_SYNCERS, agent_default_output
-        assert "cline" in AGENT_SYNCERS
-        assert "kilocode" in AGENT_SYNCERS
-        assert str(agent_default_output("cline")).endswith(
-            ".cline/data/settings/providers.json")
-        assert str(agent_default_output("kilocode")).endswith(".config/kilo/kilo.json")
-
-    def test_both_opt_out_of_dotfiles(self):
-        from sync_config import AGENTS
-        assert AGENTS["cline"].get("dotfiles") is False
-        assert AGENTS["kilocode"].get("dotfiles") is False
-
-    def test_both_build_entries_point_at_the_gateway(self):
-        entry_c = build_cline_entry(["free"], "gm-key")
-        entry_k = build_kilocode_entry(["free"], "gm-key")
-        assert entry_c["baseUrl"] == "http://localhost:8080/v1"
-        assert entry_c["modelCatalog"]["url"] == "http://localhost:8080/v1/models"
-        assert entry_k["options"]["apiKey"] == "gm-key"
-        assert entry_k["options"]["baseURL"] == "http://localhost:8080/v1"
-
-    def test_devin_registered_uses_env_name_so_dotfiles_is_safe(self):
-        from agents import AGENT_SYNCERS, agent_default_output
-        from sync_config import AGENTS
-        assert "devin" in AGENT_SYNCERS
-        assert str(agent_default_output("devin")).endswith(".config/devin/models.json")
-        # No literal key is written, so the dotfiles copy carries no secret.
-        assert DEVIN_MODELS_FILE_ENV == "DEVIN_MODELS_FILE"
-        assert AGENTS["devin"].get("dotfiles") is not False
-
 
 class TestGooseModelNamesOnly:
     """`"model_names_only": True` — the answer to "Goose shows provider names,
@@ -5025,110 +4691,6 @@ class TestHarnessOnlyModels:
         assert "openrouter/thinkingmachines/inkling:free" not in models
         assert "openrouter/good/model:free" in models
         assert "openrouter-harness" in models
-
-
-class TestGatewayRoot:
-    """Where a run reaches the gateway, as opposed to where a client reaches it.
-
-    Measured 2026-10-18 inside the canonical `docker compose run`: the configured
-    `http://localhost:8080` answers `[Errno 111] Connection refused` while
-    `http://gomodel:8080` answers 200 — and `/.dockerenv` is what tells the two
-    environments apart. Before this, every compose-run pass that needed the
-    gateway (`--probe-images`, `--discover-agent`, the Jev judgment through the
-    gateway) failed in silence or needed a hand-typed `--image-gateway`.
-    """
-
-    def test_the_host_side_default_is_the_loopback_gateway(self, monkeypatch):
-        from sync import gateway_root
-        monkeypatch.delenv("GOMODEL_BASE_URL", raising=False)
-        monkeypatch.setattr("sync.in_container", lambda: False)
-        assert gateway_root() == "http://localhost:8080"
-
-    def test_an_explicit_base_url_wins_over_the_default(self, monkeypatch):
-        from sync import gateway_root
-        monkeypatch.setenv("GOMODEL_BASE_URL", "https://gw.enterpilot.io")
-        monkeypatch.setattr("sync.in_container", lambda: False)
-        assert gateway_root() == "https://gw.enterpilot.io"
-
-    def test_inside_a_container_a_loopback_url_becomes_the_compose_service(self, monkeypatch):
-        from sync import container_aware_gateway_url
-        monkeypatch.setattr("sync.in_container", lambda: True)
-        for url in ("http://localhost:8080", "http://127.0.0.1:8080"):
-            assert container_aware_gateway_url(url) == "http://gomodel:8080"
-
-    def test_the_port_of_a_swapped_loopback_url_is_kept(self, monkeypatch):
-        """8080 is this project's port, not a law: a mapped gateway keeps its own."""
-        from sync import container_aware_gateway_url
-        monkeypatch.setattr("sync.in_container", lambda: True)
-        assert container_aware_gateway_url("http://localhost:8081/v1") == \
-            "http://gomodel:8081/v1"
-
-    def test_a_host_that_is_not_loopback_is_never_rewritten(self, monkeypatch):
-        """The swap is a container-local fact about `localhost`, not a proxy rule —
-        rewriting a real hostname would send a remote gateway to a service name
-        that does not resolve."""
-        from sync import container_aware_gateway_url
-        monkeypatch.setattr("sync.in_container", lambda: True)
-        for url in ("https://api.typesafe.ai", "https://enterpilot.io",
-                    "http://192.168.0.106:8080"):
-            assert container_aware_gateway_url(url) == url
-
-    def test_on_the_host_a_loopback_url_is_left_alone(self, monkeypatch):
-        from sync import container_aware_gateway_url
-        monkeypatch.setattr("sync.in_container", lambda: False)
-        assert container_aware_gateway_url("http://localhost:8080") == "http://localhost:8080"
-
-    def test_a_hand_typed_localhost_flag_is_reached_in_the_container(self, monkeypatch):
-        """The flag is how a person fixes this today, and the mistake is common
-        enough that the code should survive it rather than refuse the draw."""
-        from sync import container_aware_gateway_url
-        monkeypatch.setattr("sync.in_container", lambda: True)
-        assert container_aware_gateway_url("http://localhost:8080") == "http://gomodel:8080"
-
-    def test_empty_and_unparsable_values_pass_through_unchanged(self):
-        """A caller that has no URL gets no URL, not a invented one."""
-        from sync import container_aware_gateway_url
-        assert container_aware_gateway_url("") == ""
-        assert container_aware_gateway_url("not a url") == "not a url"
-
-    def test_the_container_marker_is_the_only_thing_that_decides(self):
-        """`in_container` reads the well-known marker files and nothing else: no
-        env var a person can set wrong, no hostname guessing."""
-        import inspect
-        from sync import in_container, CONTAINER_MARKERS
-        assert CONTAINER_MARKERS == ("/.dockerenv", "/run/.containerenv")
-        src = inspect.getsource(in_container)
-        assert "CONTAINER_MARKERS" in src and "environ" not in src
-
-    def test_an_agent_config_keeps_the_url_its_client_can_reach(self):
-        """agents.py writes a `baseUrl` for a client running on the HOST, where
-        `gomodel:8080` is a hostname that does not resolve. So the container-aware
-        resolver must not enter that file — the two consumers want opposite values
-        from the same setting, which is why the swap is applied at the call sites
-        that run inside the container and never at write time."""
-        import inspect
-        import agents
-        assert "gateway_root" not in inspect.getsource(agents)
-        assert "container_aware_gateway_url" not in inspect.getsource(agents)
-
-    def test_the_gateway_root_is_resolved_in_one_place(self):
-        """Each domain used to invent its own answer to "where is the gateway":
-        `DEFAULT_IMAGE_GATEWAY` in providers.py, `DEFAULT_GATEWAY` in images.py,
-        `AGENT_BASE_ENV`/`AGENT_BASE_DEFAULT` in discovery.py. Four constants, two
-        environments, and only some of them right — the documented workaround was
-        for the user to hand-type `--gateway http://gomodel:8080` inside compose.
-        A per-domain default coming back quietly is how that split is re-created,
-        so the names are asserted absent rather than the behaviour asserted present
-        (the tests above cover the behaviour)."""
-        import discovery
-        import images
-        import providers
-        for module, gone in ((providers, "DEFAULT_IMAGE_GATEWAY"),
-                             (images, "DEFAULT_GATEWAY"),
-                             (discovery, "AGENT_BASE_ENV"),
-                             (discovery, "AGENT_BASE_DEFAULT")):
-            assert not hasattr(module, gone), \
-                f"{module.__name__}.{gone} is a second answer to one question"
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Agent config sync for ModelFisher.
+Agent config sync for LLMFisher.
 
 Writes the models discovered in GoModel config.yaml into client/agent
 configs. Which agents get synced is configured via the AGENTS dict in
@@ -58,7 +58,7 @@ DEFAULT_CONFIG = Path("config/config.yaml")
 # at call time instead (see run_agents / sync_goose), so HOME is honoured.
 OPENCODE_OUTPUT = Path("~/.config/opencode/opencode.jsonc")
 
-# OpenCode's built-in Zen provider id, and the modelfisher provider name that feeds
+# OpenCode's built-in Zen provider id, and the llmfisher provider name that feeds
 # it (opencode.ai/docs/models: a Zen model's full id is `opencode/<model-id>`, so
 # the two spellings are already the same string).
 ZEN_PROVIDER_ID = "opencode"
@@ -73,24 +73,6 @@ QODER_OUTPUT = Path("~/.qoder/settings.json")
 
 # MiniMax Code (the `mcode` CLI) keeps its providers inside one config.yaml.
 MINIMAX_OUTPUT = Path("~/.minimax/config.yaml")
-
-# Cline (CLI + IDE) keeps its providers in a Cline-schema JSON file. The key
-# env can be a literal apiKey (there is no {env:VAR} indirection in that schema),
-# so it opts out of the $DOTFILES dual-write — see the qoder note below.
-CLINE_OUTPUT = Path("~/.cline/data/settings/providers.json")
-
-# Kilo Code (a Cline fork) keeps its providers in kilo.json. It is an
-# OpenCode-style `provider` map; the gateway key is written literally, so it
-# opts out of $DOTFILES like qoder/minimax do.
-KILOCODE_OUTPUT = Path("~/.config/kilo/kilo.json")
-
-# Devin's ONLY documented route to an OpenAI-compatible endpoint is the
-# air-gapped models.json (schema v0). The regular CLI (3000.11.228 here) has no
-# custom-provider mechanism — its models come from its own backend — so this
-# file is inert unless you use the air-gapped build with DEVIN_MODELS_FILE set
-# to this path. The key is referenced by ENV NAME, never written literally, so
-# this one is safe to dual-write into $DOTFILES.
-DEVIN_MODELS_OUTPUT = Path("~/.config/devin/models.json")
 
 GOOSE_PROVIDER_NAME = "gomodel"
 GOOSE_DISPLAY_NAME = "GoModel"
@@ -179,7 +161,7 @@ def _backup_if_unparsed(output_path: Path, parsed) -> Optional[Path]:
 
     None means there was nothing to lose: no file, or a file with no bytes in it.
     A path means the opposite — a hand-edited config with settings in it that
-    modelfisher cannot read, so a caller must NOT go on to rebuild it from scratch.
+    llmfisher cannot read, so a caller must NOT go on to rebuild it from scratch.
     Measured: one stray newline inside a generated model's `"id"` key (an
     accidental keystroke in Emacs) made the whole OpenCode file invalid JSON, the
     parse returned None, and the rebuild wrote a file holding only `$schema` and
@@ -217,24 +199,6 @@ def datetime_stamp() -> str:
     return datetime.now().strftime("%Y%m%d%H%M%S")
 
 
-# OpenCode v2 sends a model's `limit.output` as `max_completion_tokens`, and its
-# schema requires both keys. 4096 is the measured minimum every leg of this
-# gateway accepts (build_minimax_entry records groq/allam's 4096 ceiling), so a
-# heterogeneous pool cannot be offered more. 16384 is Groq's own ceiling for its
-# larger models — measured 2026-10-20 through the gateway against
-# groq/qwen/qwen3.8-27b: max_completion_tokens=32000 was refused with Groq's
-# "must be less than or equal to `16384`", and 16384 answered PONG.
-OPENCODE_GROQ_LIMIT = {"context": 16384, "output": 4096}
-OPENCODE_DEFAULT_LIMIT = {"context": 128000, "output": 4096}
-
-
-def opencode_model_limits(model_id: str) -> Dict[str, int]:
-    """The per-model `limit` v2 needs. A bare `groq` pool routes only Groq legs."""
-    if model_id == "groq" or model_id.startswith("groq/") or "groq/" in model_id:
-        return dict(OPENCODE_GROQ_LIMIT)
-    return dict(OPENCODE_DEFAULT_LIMIT)
-
-
 def build_gomodel_provider(config: dict,
                            agent: Optional[str] = None) -> Dict[str, Any]:
     """Collect all models from all providers into a single GoModel provider.
@@ -256,14 +220,6 @@ def build_gomodel_provider(config: dict,
     The gate is `is_client_excluded`, not `is_vm_excluded`: a provider the user
     kept out of the aggregate pools (OpenCode Zen today) is still reachable
     through its own VM, and a client is exactly whom that VM is for.
-
-    The block is written in OpenCode **v2**'s shape, measured against 2.0.27:
-    `npm` names the SDK package, the credential comes from `env`, and there is no
-    provider-level `id`/`api` (v2 calls those "unsupported legacy setting" and
-    then fails) and no `apiKey` (v2 does not expand `{env:...}`). Every model
-    carries a `limit`, because v2 sends `limit.output` as
-    `max_completion_tokens` — see OPENCODE_GROQ_LIMIT for the Groq ceiling this
-    fixes.
     """
     go_providers = config.get("providers", {})
     oc_models = {}
@@ -286,8 +242,8 @@ def build_gomodel_provider(config: dict,
             if full_id in harness:
                 continue
             oc_models[full_id] = {
+                "id": full_id,
                 "name": full_id,
-                "limit": opencode_model_limits(full_id),
             }
 
     # Virtual models (free, the per-provider VMs, cross-provider, benchmark)
@@ -304,20 +260,18 @@ def build_gomodel_provider(config: dict,
         if str(source).endswith(IMAGE_SUFFIX):
             continue
         oc_models[source] = {
+            "id": source,
             "name": source,
-            "limit": opencode_model_limits(source),
         }
 
     return {
+        "id": "gomodel",
         "name": "GoModel",
-        # v2 resolves the provider's SDK package from `npm`; without it the
-        # client fails with UnsupportedPackageError before sending a request.
-        "npm": "@ai-sdk/openai-compatible",
+        "api": "openai",
+        "_generated_by": "llmfisher",
         "env": ["GOMODEL_MASTER_KEY"],
-        # No `apiKey` here: v2 does not expand {env:...} in options (it sent the
-        # literal string and the gateway answered "invalid master key") and
-        # resolves the credential from `env` instead.
         "options": {
+            "apiKey": "{env:GOMODEL_MASTER_KEY}",
             "baseURL": "http://localhost:8080/v1",
         },
         "models": oc_models,
@@ -405,7 +359,7 @@ def build_zen_provider(config: dict) -> Optional[Dict[str, Any]]:
         models[str(mid)] = {"name": str(mid)}
     if not models:
         return None
-    return {"_generated_by": "modelfisher", "models": models}
+    return {"_generated_by": "llmfisher", "models": models}
 
 
 def sync_opencode(config: dict, output_path: Path,
@@ -463,7 +417,7 @@ def sync_opencode(config: dict, output_path: Path,
         entry = oc_config["provider"][stale]
         if not isinstance(entry, dict):
             continue
-        is_ours = entry.get("_generated_by") == "modelfisher"
+        is_ours = entry.get("_generated_by") == "llmfisher"
         opts = entry.get("options") or {}
         is_legacy = (entry.get("api") == "openai"
                      and isinstance(opts, dict)
@@ -708,7 +662,7 @@ def prune_goose_providers(goose_config_path: Path, dry_run: bool = False) -> Lis
         tokenharbor appears in none of them;
       * `opencode` was still selectable, which this repo deliberately forbids
         outside OpenCode (six of its seven free ids 403 in any other client);
-      * the providers modelfisher catches now — kilo, ollama-cloud — were missing.
+      * the providers llmfisher catches now — kilo, ollama-cloud — were missing.
 
     Patching that file by hand fixes one copy and leaves the other rotting, which
     is why it came back. Pruning here makes the gateway the only provider goose
@@ -1029,250 +983,6 @@ def sync_minimax(config: dict, output_path: Path,
 
 
 # --------------------------------------------------------------------------- #
-# Cline (CLI + IDE)
-# --------------------------------------------------------------------------- #
-
-# The provider id we own inside Cline's providers.json. "gomodel" is ours; the
-# user's built-in "cline" (OAuth) entry and any others are left untouched.
-CLINE_PROVIDER_ID = "gomodel"
-
-
-def build_cline_entry(models: List[str], key: str) -> Dict[str, Any]:
-    """One Cline-schema provider entry for the gateway.
-
-    Shape from Cline's own schema (sdk/packages/core ProviderSettingsSchema):
-    a `settings` object with provider/apiKey/baseUrl/model/protocol/client
-    plus a modelCatalog pointing at the gateway's OpenAI-compatible /v1/models
-    so Cline auto-discovers every model rather than a hand-maintained list.
-    """
-    return {
-        "provider": CLINE_PROVIDER_ID,
-        "apiKey": key,
-        "baseUrl": GOMODEL_BASE_URL,
-        "model": pick_default_model(models),
-        "protocol": "openai-chat",
-        "client": "openai-compatible",
-        "maxTokens": 16384,
-        "contextWindow": 128000,
-        "capabilities": ["streaming", "tools"],
-        "modelCatalog": {"url": f"{GOMODEL_BASE_URL}/models"},
-    }
-
-
-def sync_cline(config: dict, output_path: Path,
-               options: Optional[Dict[str, Any]] = None,
-               dry_run: bool = False,
-               env_file: Optional[Path] = None) -> str:
-    """Merge the GoModel gateway into Cline's ~/.cline/data/settings/providers.json.
-
-    We own exactly one key in `providers` (CLINE_PROVIDER_ID) — the user's own
-    OAuth `cline` entry and any other provider are preserved. A file that does
-    not parse is backed up and refused, never rebuilt.
-    """
-    del options  # no cline-specific options yet
-    env_file = env_file or ENV_FILE
-
-    settings = load_json(output_path)
-    backed_up = _backup_if_unparsed(output_path, settings)
-    if backed_up:
-        raise RuntimeError(f"{output_path} does not parse — refusing to overwrite "
-                           f"a config that may hold your own providers/session "
-                           f"(kept as {backed_up.name}). Fix the JSON and re-run.")
-    if settings is None:
-        settings = {}
-    if not isinstance(settings, dict):
-        raise RuntimeError(f"{output_path} does not hold a mapping — not touching it")
-
-    models = collect_model_ids(config, "cline")
-    key = resolve_secret(GOMODEL_KEY_ENV, env_file)
-    from datetime import datetime, timezone
-    entry = {
-        "settings": build_cline_entry(models, key),
-        "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "tokenSource": "manual",
-    }
-
-    providers = settings.get("providers")
-    if not isinstance(providers, dict):
-        providers = {}
-        settings["providers"] = providers
-    # Drop a stale gateway entry from earlier runs (ours by id, or ours by URL).
-    for stale in [k for k, v in providers.items()
-                  if isinstance(v, dict)
-                  and (k == CLINE_PROVIDER_ID
-                       or (v.get("settings") or {}).get("baseUrl") == GOMODEL_BASE_URL)]:
-        del providers[stale]
-    providers[CLINE_PROVIDER_ID] = entry
-    # Point Cline at the gateway by default, but leave the choice to the user's
-    # existing lastUsedProvider if they already picked something else.
-    settings.setdefault("version", 1)
-    settings.setdefault("modes", {})
-    settings.setdefault("lastUsedProvider", CLINE_PROVIDER_ID)
-
-    if dry_run:
-        return f"[DRY RUN] would write {output_path} ({len(models)} models)"
-
-    save_json(settings, output_path)
-    if not key:
-        print(f"  ⚠️  {GOMODEL_KEY_ENV} not found in env or {env_file} — "
-              f"the gateway provider will be rejected until it is set")
-    return f"{output_path} ({len(models)} models)"
-
-
-# --------------------------------------------------------------------------- #
-# Kilo Code (CLI + IDE)
-# --------------------------------------------------------------------------- #
-
-# The provider id we own inside kilo.json. "gomodel" is ours — never "kilo",
-# which is the user's own gateway provider.
-KILOCODE_PROVIDER_ID = "gomodel"
-
-
-def build_kilocode_entry(models: List[str], key: str) -> Dict[str, Any]:
-    """One OpenCode-style provider entry for Kilo Code's kilo.json.
-
-    Model ids are a MAP keyed by id (Kilo looks them up there). The gateway key
-    is written literally because this config opts out of $DOTFILES (a git repo).
-    """
-    def get_limits(m: str) -> Dict[str, int]:
-        if m.startswith("groq/") or "groq/" in m:
-            return {"context": 16384, "output": 4096}
-        return {"context": 128000, "output": 16384}
-
-    return {
-        "name": GOOSE_DISPLAY_NAME,
-        "options": {"apiKey": key, "baseURL": GOMODEL_BASE_URL},
-        "models": {
-            m: {
-                "name": m,
-                "tool_call": True,
-                "attachment": True,
-                "limit": get_limits(m),
-            }
-            for m in models
-        },
-    }
-
-
-def sync_kilocode(config: dict, output_path: Path,
-                  options: Optional[Dict[str, Any]] = None,
-                  dry_run: bool = False,
-                  env_file: Optional[Path] = None) -> str:
-    """Merge the GoModel gateway into Kilo Code's ~/.config/kilo/kilo.json.
-
-    We own exactly one key in `provider` (KILOCODE_PROVIDER_ID); the user's own
-    providers and settings survive. An unparseable file is backed up and refused.
-    """
-    del options  # no kilocode-specific options yet
-    env_file = env_file or ENV_FILE
-
-    settings = load_json(output_path)
-    backed_up = _backup_if_unparsed(output_path, settings)
-    if backed_up:
-        raise RuntimeError(f"{output_path} does not parse — refusing to overwrite "
-                           f"a config that may hold your own providers/settings "
-                           f"(kept as {backed_up.name}). Fix the JSON and re-run.")
-    if settings is None:
-        settings = {}
-    if not isinstance(settings, dict):
-        raise RuntimeError(f"{output_path} does not hold a mapping — not touching it")
-
-    models = collect_model_ids(config, "kilocode")
-    key = resolve_secret(GOMODEL_KEY_ENV, env_file)
-    entry = build_kilocode_entry(models, key)
-
-    providers = settings.get("provider")
-    if not isinstance(providers, dict):
-        providers = {}
-        settings["provider"] = providers
-    for stale in [k for k, v in providers.items()
-                  if isinstance(v, dict)
-                  and (k == KILOCODE_PROVIDER_ID
-                       or (v.get("options") or {}).get("baseURL") == GOMODEL_BASE_URL)]:
-        del providers[stale]
-    providers[KILOCODE_PROVIDER_ID] = entry
-
-    # Default model only when absent, so a user's chosen model is not replaced.
-    settings.setdefault("model", f"{KILOCODE_PROVIDER_ID}/{pick_default_model(models)}")
-
-    if dry_run:
-        return f"[DRY RUN] would write {output_path} ({len(models)} models)"
-
-    save_json(settings, output_path)
-    if not key:
-        print(f"  ⚠️  {GOMODEL_KEY_ENV} not found in env or {env_file} — "
-              f"the gateway provider will be rejected until it is set")
-    return f"{output_path} ({len(models)} models)"
-
-
-# --------------------------------------------------------------------------- #
-# Devin (air-gapped models.json)
-# --------------------------------------------------------------------------- #
-
-DEVIN_MODELS_FILE_ENV = "DEVIN_MODELS_FILE"
-
-
-def build_devin_models(config: dict, models: List[str]) -> Dict[str, Any]:
-    """A Devin air-gapped models.json (schema v0) pointing at the gateway.
-
-    One entry per discovered model, all at the gateway's OpenAI-compatible
-    /v1 base_url with the key by env NAME (GOMODEL_MASTER_KEY) — the schema
-    forbids inline keys. Entry fields are restricted to the strict v0 schema;
-    unknown fields are rejected by `devin models validate`.
-    """
-    def limits(m: str) -> Dict[str, int]:
-        if m.startswith("groq/") or "groq/" in m:
-            return {"context": 16384, "output": 4096}
-        return {"context": 128000, "output": 16384}
-
-    def capabilities(m: str) -> List[str]:
-        caps = ["parallel_tool_calls"]
-        if m.startswith("multimodal") or m.endswith("-image") or "vision" in m.lower():
-            caps.insert(0, "vision")
-        return caps
-
-    entries = []
-    for i, m in enumerate(models):
-        lim = limits(m)
-        entry: Dict[str, Any] = {
-            "name": m,
-            "display_name": m,
-            "base_url": GOMODEL_BASE_URL,
-            "api_key": {"env": GOMODEL_KEY_ENV},
-            "api": "chat_completions",
-            "capabilities": capabilities(m),
-            "max_context_tokens": lim["context"],
-            "max_output_tokens": lim["output"],
-        }
-        if i == 0:
-            entry["default"] = True
-        entries.append(entry)
-
-    return {"schema_version": 0, "models": entries}
-
-
-def sync_devin(config: dict, output_path: Path,
-               options: Optional[Dict[str, Any]] = None,
-               dry_run: bool = False,
-               env_file: Optional[Path] = None) -> str:
-    """Write the Devin air-gapped models.json for the gateway.
-
-    NOTE: the regular Devin CLI ignores this file; it only takes effect in the
-    air-gapped build with DEVIN_MODELS_FILE pointing here. No key value is
-    written (env-name indirection only), so no dotfiles opt-out is needed.
-    """
-    del options, env_file  # key is by env name; no env_file read needed
-    models = collect_model_ids(config, "devin")
-    data = build_devin_models(config, models)
-
-    if dry_run:
-        return f"[DRY RUN] would write {output_path} ({len(models)} models; air-gapped only)"
-
-    save_json(data, output_path)
-    return f"{output_path} ({len(models)} models; air-gapped only)"
-
-
-# --------------------------------------------------------------------------- #
 # Registry
 # --------------------------------------------------------------------------- #
 
@@ -1281,9 +991,6 @@ AGENT_SYNCERS: Dict[str, Callable[..., str]] = {
     "goose": sync_goose,
     "qoder": sync_qoder,
     "minimax": sync_minimax,
-    "cline": sync_cline,
-    "kilocode": sync_kilocode,
-    "devin": sync_devin,
 }
 
 def agent_default_output(name: str) -> Path:
@@ -1299,9 +1006,6 @@ def agent_default_output(name: str) -> Path:
         "goose": GOOSE_OUTPUT,
         "qoder": QODER_OUTPUT,
         "minimax": MINIMAX_OUTPUT,
-        "cline": CLINE_OUTPUT,
-        "kilocode": KILOCODE_OUTPUT,
-        "devin": DEVIN_MODELS_OUTPUT,
     }
     return defaults.get(name, Path(f"~/.config/{name}"))
 
@@ -1435,7 +1139,7 @@ def run_agents(config: dict, selected: Optional[List[str]] = None,
             print(f"  ⚠️  {name}: this run is inside a container, so"
                   f" {', '.join(str(o) for o in lost)} is a container-local path"
                   f" that dies with --rm. {where} — refresh the client's own"
-                  f" config with a host-side `uv run modelfisher agents`.")
+                  f" config with a host-side `uv run llmfisher agents`.")
     return results
 
 
@@ -1445,7 +1149,7 @@ def run_agents(config: dict, selected: Optional[List[str]] = None,
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="ModelFisher agent config sync: write discovered models into client configs.")
+        description="LLMFisher agent config sync: write discovered models into client configs.")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                    help="GoModel config.yaml path")
     p.add_argument("--agents", type=str,
@@ -1480,7 +1184,7 @@ def main() -> None:
         selected = [s.strip() for s in args.agents.split(",") if s.strip()]
 
     print("=" * 70)
-    print("ModelFisher Agent Config Sync")
+    print("LLMFisher Agent Config Sync")
     print(f"  Config: {args.config}")
     if args.dry_run:
         print("  Mode:   DRY RUN")

@@ -1,220 +1,10 @@
-#+TITLE: ModelFisher — what a human should review
-#+DATE: <2026-10-04 Sat>
+#+TITLE: LLMFisher — what a human should review
+#+DATE: <2026-10-04 Sun>
 #+OPTIONS: toc:nil num:nil
 
 Working notes on the changes the agent made in the sessions around 2026-10-04.
 Each entry says what to look at, which commit holds it, and what the agent could
 not decide on your behalf. Read the heading first; the body is the evidence.
-
-* NEXT OpenCode v2: per-model limits decide max_completion_tokens     :agents:opencode:
-<2026-10-20 Tue>
-
-*What happened.* OpenCode 2.0.27 rejected every call to
-=gomodel/groq/qwen/qwen3.8-27b= with Groq's own sentence:
-
-#+BEGIN_QUOTE
-=max_completion_tokens= must be less than or equal to =16384=, the maximum
-value for =max_completion_tokens= is less than the =context_window= for this
-model
-#+END_QUOTE
-
-The cause was ours, not Groq's: v2 derives =max_completion_tokens= from
-=models.<id>.limit.output=, and the block =agents.py= generated declared no
-=limit= at all. The block also still had the v1 shape, which v2 half-accepts
-and then fails on. Four facts were read off
-[[https://opencode.ai/config.json][the published schema]] and
-[[https://opencode.ai/docs/providers/][the provider docs]], then measured:
-
-  - =npm: "@ai-sdk/openai-compatible"= is required; without it v2 fails with
-    =UnsupportedPackageError= before sending anything.
-  - A provider-level =id= or =api= is legacy: v2 logs "omitted unsupported
-    legacy setting" and then dies in =LLM.compile= with =TypeError: Invalid URL=.
-  - =options.apiKey= is *not* expanded. ={env:GOMODEL_MASTER_KEY}= was sent
-    literally and the gateway answered "invalid master key". The credential now
-    comes from =env: ["GOMODEL_MASTER_KEY"]=.
-  - =models.<id>.limit = {context, output}= is required by the schema, and it
-    is the field the error above came from.
-
-*What to review* is one predicate, =opencode_model_limits()= in =agents.py=: a
-=groq= entry or the bare =groq= pool (which routes only Groq legs) gets
-={context: 16384, output: 4096}=; everything else, including heterogeneous pools
-like =aa-coding=, gets ={context: 128000, output: 4096}=. 4096 is the measured
-minimum every leg of this gateway accepts (=build_minimax_entry()= records
-groq/allam's 4096 ceiling), so a pool that may draw a Groq leg cannot be offered
-more without failing on that draw.
-
-*What a human should decide — the agent could not:*
-
-1. *The context numbers are safe caps, not each model's own window.* GoModel
-   publishes no per-model context, so =aa-coding= says 128000 even though a Groq
-   leg drawn from it may compact earlier, and a bare =groq= pool says 16384 for
-   every Groq model. If you hit a context refusal rather than an output one,
-   this is the number to check. Reading a window from the provider listing is
-   work nobody has done.
-2. *Output is 4096 everywhere.* That is the safe floor. Raising it per model
-   needs the same measurement that produced 16384 here — one call per ceiling.
-
-*Verify live* (done 2026-10-20, on the regenerated file):
-
-#+BEGIN_SRC sh
-opencode run -m gomodel/groq/qwen/qwen3.8-27b "Reply with exactly PONG"  # PONG
-opencode run -m gomodel/aa-coding "Reply with exactly PONG2"              # PONG2
-uv run python -m pytest scripts/ -q                                       # 748 passed
-#+END_SRC
-
-The dotfiles =~/.config/opencode/opencode.jsonc= now holds 134 models, each with
-=limit=, 8 of them Zen's. Commit =07d0401= carries the code, the tests
-(=TestOpenCodeModelLimits= and the v2 shape case) and the =AGENTS.md= paragraph.
-The earlier hand fix in dotfiles =7768754= is what a sync would have undone, which
-is why the generator was changed rather than the file.
-
-* NEXT Decide what a run that skips a ranking source should do about the pools        :benchmarks:config:
-<2026-10-19 Mon>
-
-*What happened.* =a10a220= re-commits =config/config.yaml= because the previous
-committed state was damaged, not because the data changed. A host-side discovery
-run had printed
-
-#+BEGIN_QUOTE
-  ⚠️  aa: AA_API_KEY not set, skipping.
-#+END_QUOTE
-
-and continued. =.env= is injected by *compose* (=env_file=), so a plain =uv run= in
-a shell has none of the keys — and =apply_vm_rankings()= leaves a VM alone when its
-ranking "was not computed this run", which is the right rule for a scoped run and
-the wrong one for a keyless one: the VM keeps the =round_robin= its builder wrote at
-creation. Measured: *19 of 37 pools* came back =round_robin=, and all 19 were
-=[cross-provider]= family pools — step 3 rebuilds those every run, while a
-per-provider VM is rewritten only when its provider is synced, so it kept the
-=failover= an earlier ranked run gave it.
-
-*Why this needs you, not just a test.* Nothing failed. =free= held exactly its 93
-targets, =git diff --stat= read as 48 in / 48 out, and the gateway reloaded the
-de-ranked file. The pool still answers — a ranked =failover= pool tries the
-best-scoring leg first, an unranked =round_robin= one walks them in insert order, so
-what was lost is exactly "the good model gets the call first". So, three options,
-and the agent cannot pick for you:
-
-1. *Warn and continue* (current, plus a louder line): the sync already prints the
-   skip; it could add "19 pools left unranked — their strategy is what a builder
-   wrote, not what a benchmark chose". Cheapest, still ignorable in a long log.
-2. *Refuse to write* a config that is unranked relative to the file on disk — the
-   strict reading, and the one that would have stopped the damage. Risk: it turns a
-   third-party outage (AA down) into a sync that writes nothing.
-3. *Re-rank from the cache*: =probe_cache.json= holds the last fetched rows, so a
-   keyless run could order from them and print that the ranking is stale. Most code
-   of the three, and it makes "which run's numbers is my config ordered by?" a
-   question with an answer.
-
-*How to check the current state yourself* (this is the check that sees the damage,
-because it looks at strategy rather than membership):
-
-#+BEGIN_SRC sh
-  rg -c 'strategy: (failover|round_robin)' config/config.yaml
-#+END_SRC
-
-Today =37 failover / 0 round_robin=. The =-image= pools are the only pool kind
-supposed to be =round_robin= (the images endpoint documents no failover), and there
-are 0 of those on this account right now, so any non-zero =round_robin= count means
-either a ranked run was skipped or an =-image= pool appeared.
-
-*What is fine and should not be re-litigated.* The repair was the canonical
-*unscoped* container run. It was deliberately not a scoped one: =--providers= with
-a subset is still open task =#56= (it narrows the global pools), and an unscoped run
-is cheap anyway because resume state means almost nothing is re-probed while the
-benchmark step does not depend on the provider fetches at all.
-
-* TODO Your OpenCode Zen key is dead — signing in again will not bring it back       :providers:key:
-<2026-10-19 Mon>
-
-=opencode= caught nothing in this session's sync and for once the reason was the
-provider's own sentence rather than a status code (=e6ea5e0= made the no-probe path
-print it). Measured against =https://opencode.ai/zen/v1/models= with the key that is
-*present* in =.env= (67 chars, verified inside the container):
-
-#+BEGIN_QUOTE
-  401 {"error":{"code":"api_key_expired","message":"This API key has expired.
-  Create a new API key in OpenCode Console and replace it in your client or secret
-  store. Signing in again will not renew this key."}}
-#+END_QUOTE
-
-Two things follow, and only the first is yours to do:
-
-- *Action*: mint a key at =opencode.ai/auth= and replace =OPENCODE_API_KEY= in
-  =.env=. Until then the =opencode= block in =config.yaml= holds nothing and the
-  8 Zen ids =agents.py= writes into OpenCode's own config are the only ones that
-  ever were, which is why the sync's =⚠️ opencode tested=0 working=0= line is
-  expected, not a regression.
-- *Not a bug*: with a fresh key, Zen's =-free= tier still answers =403= through the
-  gateway on 6 of its 7 caught ids ("OpenCode's free tier can only be used from
-  within OpenCode") — measured 2026-10-04 and recorded in AGENTS.md. =space-bunny-free=
-  is the one id the gateway route serves. So do not re-open =#39= / =#41= (the
-  =client_only= vs =aggregate_vm_excluded= decision) on the strength of a 403: that
-  question was already answered by the response, not by a guess.
-
-* NEXT Review the Jev route list, and the one resolver that says where the gateway is   :jev:gateway:
-
-<2026-10-19 Mon>
-
-*What changed.* Two halves in one commit (=000d717= — read =git show 000d717 --stat=
-first, the diff is large but each half is small):
-
-1. =TYPESAFE["routes"]= in =scripts/sync_config.py= is now an *ordered* fallback list
-   of ={{label, base_url, api_key_env, model}}= triples. A route inherits what it
-   does not name; no =routes= key means the block's own triple is the only route, so
-   an older registry still works. =discovery.system_one()= tries them in order, and
-   each attempt builds its request from *that* route's key and name — never the
-   failed route's.
-2. =sync.gateway_root()= is the single answer to "where is the gateway". The four
-   domains had each written their own =DEFAULT_*_GATEWAY= constant; those are gone,
-   and =test_the_gateway_root_is_resolved_in_one_place= asserts they stay gone.
-
-*Review this first, because it is where a wrong guess would hide.* Host, key env
-and name *shape* are coupled, and a mismatch answers 400/404 in a way that reads
-like a bad credential:
-
-| route       | base_url                   | key env             | model name       |
-|-------------+----------------------------+---------------------+------------------|
-| gateway     | =http://localhost:8080=    | =GOMODEL_MASTER_KEY= | =jev/jev-1.13.0=  |
-| typesafe    | =https://api.typesafe.ai=  | =TYPESAFE_API_KEY=   | =jev-1.13.0=      |
-| openrouter  | =https://openrouter.ai/api/v1= | =OPENROUTER_API_KEY= | =typesafe/jev-1.13= |
-
-All three were measured answering one noul question on 2026-10-18 (312 input
-tokens each). =api.typesafe.ai= refuses both =jev-1.13= and =typesafe/jev-1.13=.
-
-*The two decisions the agent could not make for you.*
-
-- *Should the OpenRouter route be in the list at all?* It answers, but it *bills*
-  and its cost lands outside the gateway's audit trail, so a judgment you cannot
-  see the price of in the dashboard. It sits last for that reason; delete the
-  entry if you would rather not have it as a safety net. AGENTS.md previously
-  claimed this account had no OpenRouter key at all — today's measurement says
-  otherwise, and the doc now carries the measurement.
-- *Is =http://localhost:8080= the right thing to keep in the registry?* The
-  resolver rewrites a loopback host to =gomodel= only inside a container, so the
-  file stays readable on the host and works in both. If you would rather the
-  container value be written literally, say so and the swap can be dropped — it
-  is a convenience, not a requirement.
-
-*What to test, in this order.*
-
-#+BEGIN_SRC sh
-uv run python -m pytest scripts/ -q                 # 741 passed host-side
-uv run modelfisher sync --list-typesafe               # walks every route, prints which host answered
-docker compose run --rm --entrypoint python modelfisher -c \
-  "import sys; sys.path.insert(0,'/app/scripts'); import sync; print(sync.in_container(), sync.gateway_root())"
-#+END_SRC
-
-The last line should print =True http://gomodel:8080=, and with no =--gateway=
-flag typed. The suite cannot run inside the image (no =pytest= there), so the
-container claims were taken by importing the modules directly — that is why the
-command above, not a test, is the container proof.
-
-*One fix that changed a pinned expectation.* A route root ending in =/v1= used to
-produce =/v1/v1/systemone=, and *two tests asserted the doubled path* — i.e. they
-had pinned a latent bug that would 404 on any provider-shaped =base_url=.
-=_route_url()= now strips one trailing version root. If you remember why those two
-expectations were written that way, re-check before trusting the correction.
 
 * NEXT Decide what a generator the gateway cannot serve is worth                  :images:
 <2026-10-09 Fri>
@@ -231,7 +21,7 @@ upstream-probe functions are asserted gone by
 =test_the_upstream_image_probes_are_gone=.
 
 *Measured, live, on this account* (=docker compose build= then
-=run --rm modelfisher --probe-images --image-gateway http://gomodel:8080 --ignore-cache=,
+=run --rm llmfisher --probe-images --image-gateway http://gomodel:8080 --ignore-cache=,
 2026-10-09): *19 draws, 0 pictures.*
 
 | answer                            | n  | whose fault     |
@@ -262,7 +52,7 @@ gateway and not about the code: *there is currently no working free image route.
    =sync_config.py= so the 10 never even reach =--list=. Nothing is wrong with either;
    the current code chose "declare, do not pool" and it is reversible in one edit.
 2. *Should =--probe-images= be on by default?* It is opt-in now, which means a plain
-   =modelfisher sync= cannot tell you a pool rotted. A 30-day TTL
+   =llmfisher sync= cannot tell you a pool rotted. A 30-day TTL
    (=IMAGE_VERDICT_TTL_HOURS=) is also a guess: long enough that an ordinary run spends
    nothing, short enough to notice a model that went paid. If you would rather hear
    about it, say so and the flag can default on with a printed cost warning.
@@ -276,7 +66,7 @@ gateway and not about the code: *there is currently no working free image route.
 *One thing this session's run exposed, now fixed but worth a look:* GoModel wraps an
 upstream error as the =message= *string* of its own error object, so the provider's
 sentence is two JSON layers down. =providers.error_detail()= unwraps it; without it
-=modelfisher image --list= printed 200 characters of escaped JSON where it should have
+=llmfisher image --list= printed 200 characters of escaped JSON where it should have
 printed =No route for that URI=. A recorded refusal is also capped at 500 chars, which
 can cut that JSON in half, so =draw_once()= extracts the sentence *before* storing.
 
@@ -385,7 +175,7 @@ Two claims to check before trusting the fix:
 
 *Decision to make:* today the run writes both legs and warns. The alternative is to
 /refuse/ the container-local write — no file created, one clear line instead — which
-is tidier but loses a legitimate use: an operator running modelfisher as a persistent
+is tidier but loses a legitimate use: an operator running llmfisher as a persistent
 container whose home /is/ a volume. Say which you want and it is a five-line change.
 
 *Review:* =scripts/agents.py= (=in_container=, =leg_reaches_the_host=, the block at the
@@ -433,7 +223,7 @@ bind of the file that already exists:
 
 #+BEGIN_SRC sh
 docker compose run --rm -v "$PWD/discovery_report.org:/app/discovery_report.org" \
-  modelfisher --discover --discover-verify --discover-official
+  llmfisher --discover --discover-verify --discover-official
 #+END_SRC
 
 *Why the agent did not just fix this:* =docker-compose.yml= carries your own
@@ -481,7 +271,7 @@ inferred:
 *Read this before using the free lane for real work*: every one of the 17 free-suffixed
 ids carries =mayTrainOnYourPrompts: True= in kilo's own =/models= listing (measured
 2026-10-04 — 17/17 free, 12 of the 384 paid ids too). The field is machine-readable
-and modelfisher ignores it today. *Possible next task:* surface it — a ⚠️ line per
+and llmfisher ignores it today. *Possible next task:* surface it — a ⚠️ line per
 provider at sync, a =training:= stamp on the model description a client shows, or a
 pool that excludes such models the way =aggregate_vm_excluded= pools them out.
 
@@ -563,7 +353,7 @@ was not used.
 
 * DONE The 429 rule: a spent monthly quota keeps its models free      :probe:
 :PROPERTIES:
-:CATEGORY: modelfisher
+:CATEGORY: llmfisher
 :END:
 
 What to review in =scripts/providers.py= is one decision and its two boundaries:
@@ -606,11 +396,11 @@ Parse =^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)== for names, and for the
 present-and-length proof without exposing a secret:
 
 #+BEGIN_SRC sh
-docker compose run --rm --entrypoint python modelfisher \
+docker compose run --rm --entrypoint python llmfisher \
   -c 'import os; print(bool(os.getenv("TYPESAFE_API_KEY")), len(os.getenv("TYPESAFE_API_KEY") or ""))'
 #+END_SRC
 
-*To verify yourself:* =uv run modelfisher sync --list-typesafe= prints the host, the
+*To verify yourself:* =uv run llmfisher sync --list-typesafe= prints the host, the
 key variable and which build answered — today =https://api.typesafe.ai=,
 =TYPESAFE_API_KEY set=, =jev-1.13.0=. Nothing needed changing for Jev to use that
 key; it already did.
