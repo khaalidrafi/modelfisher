@@ -1,3 +1,3 @@
 :PROPERTIES:
-:CATEGORY: llmfisher
+:CATEGORY: modelfisher
 :END:

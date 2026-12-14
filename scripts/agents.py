@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Agent config sync for LLMFisher.
+Agent config sync for ModelFisher.
 
 Writes the models discovered in GoModel config.yaml into client/agent
 configs. Which agents get synced is configured via the AGENTS dict in
@@ -58,7 +58,7 @@ DEFAULT_CONFIG = Path("config/config.yaml")
 # at call time instead (see run_agents / sync_goose), so HOME is honoured.
 OPENCODE_OUTPUT = Path("~/.config/opencode/opencode.jsonc")
 
-# OpenCode's built-in Zen provider id, and the llmfisher provider name that feeds
+# OpenCode's built-in Zen provider id, and the modelfisher provider name that feeds
 # it (opencode.ai/docs/models: a Zen model's full id is `opencode/<model-id>`, so
 # the two spellings are already the same string).
 ZEN_PROVIDER_ID = "opencode"
@@ -161,7 +161,7 @@ def _backup_if_unparsed(output_path: Path, parsed) -> Optional[Path]:
 
     None means there was nothing to lose: no file, or a file with no bytes in it.
     A path means the opposite — a hand-edited config with settings in it that
-    llmfisher cannot read, so a caller must NOT go on to rebuild it from scratch.
+    modelfisher cannot read, so a caller must NOT go on to rebuild it from scratch.
     Measured: one stray newline inside a generated model's `"id"` key (an
     accidental keystroke in Emacs) made the whole OpenCode file invalid JSON, the
     parse returned None, and the rebuild wrote a file holding only `$schema` and
@@ -268,7 +268,7 @@ def build_gomodel_provider(config: dict,
         "id": "gomodel",
         "name": "GoModel",
         "api": "openai",
-        "_generated_by": "llmfisher",
+        "_generated_by": "modelfisher",
         "env": ["GOMODEL_MASTER_KEY"],
         "options": {
             "apiKey": "{env:GOMODEL_MASTER_KEY}",
@@ -359,7 +359,7 @@ def build_zen_provider(config: dict) -> Optional[Dict[str, Any]]:
         models[str(mid)] = {"name": str(mid)}
     if not models:
         return None
-    return {"_generated_by": "llmfisher", "models": models}
+    return {"_generated_by": "modelfisher", "models": models}
 
 
 def sync_opencode(config: dict, output_path: Path,
@@ -417,7 +417,7 @@ def sync_opencode(config: dict, output_path: Path,
         entry = oc_config["provider"][stale]
         if not isinstance(entry, dict):
             continue
-        is_ours = entry.get("_generated_by") == "llmfisher"
+        is_ours = entry.get("_generated_by") == "modelfisher"
         opts = entry.get("options") or {}
         is_legacy = (entry.get("api") == "openai"
                      and isinstance(opts, dict)
@@ -662,7 +662,7 @@ def prune_goose_providers(goose_config_path: Path, dry_run: bool = False) -> Lis
         tokenharbor appears in none of them;
       * `opencode` was still selectable, which this repo deliberately forbids
         outside OpenCode (six of its seven free ids 403 in any other client);
-      * the providers llmfisher catches now — kilo, ollama-cloud — were missing.
+      * the providers modelfisher catches now — kilo, ollama-cloud — were missing.
 
     Patching that file by hand fixes one copy and leaves the other rotting, which
     is why it came back. Pruning here makes the gateway the only provider goose
@@ -1139,7 +1139,7 @@ def run_agents(config: dict, selected: Optional[List[str]] = None,
             print(f"  ⚠️  {name}: this run is inside a container, so"
                   f" {', '.join(str(o) for o in lost)} is a container-local path"
                   f" that dies with --rm. {where} — refresh the client's own"
-                  f" config with a host-side `uv run llmfisher agents`.")
+                  f" config with a host-side `uv run modelfisher agents`.")
     return results
 
 
@@ -1149,7 +1149,7 @@ def run_agents(config: dict, selected: Optional[List[str]] = None,
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="LLMFisher agent config sync: write discovered models into client configs.")
+        description="ModelFisher agent config sync: write discovered models into client configs.")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                    help="GoModel config.yaml path")
     p.add_argument("--agents", type=str,
@@ -1184,7 +1184,7 @@ def main() -> None:
         selected = [s.strip() for s in args.agents.split(",") if s.strip()]
 
     print("=" * 70)
-    print("LLMFisher Agent Config Sync")
+    print("ModelFisher Agent Config Sync")
     print(f"  Config: {args.config}")
     if args.dry_run:
         print("  Mode:   DRY RUN")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Optional AI-powered discovery for LLMFisher: go fishing for free providers
+Optional AI-powered discovery for ModelFisher: go fishing for free providers
 and ongoing free campaigns *beyond* what the user configured in sync_config.py.
 
 THIS DOMAIN IS NEVER PART OF THE DEFAULT SYNC. It runs only when `--discover`
@@ -83,18 +83,18 @@ MAX_SECTION_CHARS = 6000              # 32k-token state budget; a section is far
 MIN_PAGE_CHARS = 400                  # below this the static GET looked like an empty SPA shell
 BROWSER_TIMEOUT = 60                  # headless render is slow on a Celeron
 BROWSER_USE_TIMEOUT = 180             # browser-use spends ~50s just launching chromium here
-BROWSER_PROFILE = "/tmp/llmfisher-render-profile"
+BROWSER_PROFILE = "/tmp/modelfisher-render-profile"
 
 # Some freebies are only visible after you sign in, so the render profile above
 # is not enough: it is wiped with /tmp and it has no identity. This is the
-# OTHER profile — llmfisher's own, persistent, and deliberately NOT the user's
+# OTHER profile — modelfisher's own, persistent, and deliberately NOT the user's
 # daily ~/.config/chromium (a scripted session must never touch the profile a
 # person uses by hand, and the person's bookmarks/extensions/logins are not
 # this tool's business). Only `--discover-apply`-style logged-in sources use it.
-AUTH_PROFILE_DIR = Path(os.environ.get("LLMFISHER_BROWSER_PROFILE",
-                                       "~/.cache/llmfisher/browser")).expanduser()
+AUTH_PROFILE_DIR = Path(os.environ.get("MODELFISHER_BROWSER_PROFILE",
+                                       "~/.cache/modelfisher/browser")).expanduser()
 
-# Sites whose listings sit behind a login. `llmfisher discover-login <site>`
+# Sites whose listings sit behind a login. `modelfisher discover-login <site>`
 # opens one headed, once, and a human signs in by eye.
 LOGIN_URLS: Dict[str, str] = {
     "x": "https://x.com/i/flow/login",
@@ -152,7 +152,7 @@ PAYMENT_CRITERIA = {
 #     reading, so a person reviewing the report can see who said what.
 # --------------------------------------------------------------------------- #
 
-AGENT_DEFAULT_MODEL = "free"        # llmfisher's own aggregated free VM
+AGENT_DEFAULT_MODEL = "free"        # modelfisher's own aggregated free VM
 AGENT_MAX_HOPS = 1                  # links followed per block
 AGENT_MAX_PAGES = 6                 # per PASS, not per block: the cost brake
 # Measured on this machine through the gateway, one page of ~500 words, JSON answer:
@@ -489,7 +489,7 @@ def _answers(payload: dict) -> Dict[str, Any]:
 
 # --------------------------------------------------------------------------- #
 # Which TypeSafe models does this key serve? Same idea as --list-providers:
-# ask the account, do not guess. `llmfisher sync --list-typesafe` calls these.
+# ask the account, do not guess. `modelfisher sync --list-typesafe` calls these.
 # --------------------------------------------------------------------------- #
 
 def list_models() -> List[Dict[str, Any]]:
@@ -536,7 +536,7 @@ def check_model(model: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not key:
         return None
     asked = model or resolve_model()
-    body = {"state": "LLMFisher checks that a model answers before relying on it.",
+    body = {"state": "ModelFisher checks that a model answers before relying on it.",
             "model": asked,
             "questions": {"probe": Noul("Is this sentence about software?",
                                          {"true": "It mentions code, programs or machines",
@@ -658,7 +658,7 @@ def fetch_page(url: str, timeout: int = 25, driver: str = DEFAULT_DRIVER,
         return read_logged_in(url, driver)
     try:
         resp = requests.get(url, timeout=timeout,
-                            headers={"User-Agent": "Mozilla/5.0 (llmfisher discovery)"})
+                            headers={"User-Agent": "Mozilla/5.0 (modelfisher discovery)"})
         if resp.status_code == 200:
             text = _to_text(resp.text)
             if len(text) >= MIN_PAGE_CHARS:
@@ -680,10 +680,10 @@ def render_page(url: str, driver: str = DEFAULT_DRIVER, click: Optional[str] = N
         return _render_browser_use(url, click, profile, scrolls)
     if driver == "cua-driver":
         # It reads a window that already exists, so its session is whoever opened
-        # the browser — llmfisher's profile is not something it can be handed.
+        # the browser — modelfisher's profile is not something it can be handed.
         if profile is not None:
             print(f"    {C_DIM}cua-driver reads an existing window, not a profile: "
-                  f"use --discover-driver chromium to browse with llmfisher's own{C_RESET}")
+                  f"use --discover-driver chromium to browse with modelfisher's own{C_RESET}")
             return None
         return _render_cua_driver(url, click)
     return _render_chromium(url, click, profile, scrolls)
@@ -740,7 +740,7 @@ def _render_browser_use(url: str, click: Optional[str] = None,
         from browser_use.browser.profile import BrowserProfile
     except ImportError:
         print(f"    {C_DIM}browser-use is not installed; run "
-              f"`uv run --with browser-use llmfisher discover`{C_RESET}")
+              f"`uv run --with browser-use modelfisher discover`{C_RESET}")
         return None
 
     async def read() -> Optional[str]:
@@ -1297,7 +1297,7 @@ def apply_steps(cand: Dict[str, Any]) -> List[str]:
              f"Export the key: export {key}=<your key> (add it to your .env or shell profile).",
              f"Add it to sync_config.py PROVIDERS as "
              f"\"{cand['provider']}\": {{\"base_url\": \"{cand['base_url']}\"}}"
-             f" — or re-run with --discover-apply — then run `llmfisher sync`."]
+             f" — or re-run with --discover-apply — then run `modelfisher sync`."]
     return steps
 
 
@@ -1325,7 +1325,7 @@ def gather(text: str, site: str) -> List[Dict[str, Any]]:
 # strictly opt-in (nothing reaches x.com unless a site entry names it) and
 # strictly read-only: X's terms forbid automated access without written
 # approval, so this browses, never posts, likes or follows, and the account that
-# carries that risk is the one the human signed into llmfisher's own profile.
+# carries that risk is the one the human signed into modelfisher's own profile.
 # --------------------------------------------------------------------------- #
 
 X_HOSTS = {"x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com"}
@@ -1439,20 +1439,20 @@ def source_blocks(site: str, text: str) -> List[Dict[str, Any]]:
 
 def read_logged_in(url: str, driver: str = DEFAULT_DRIVER,
                    scrolls: int = X_SCROLLS) -> str:
-    """Read a page that only exists behind a login, in llmfisher's OWN profile.
+    """Read a page that only exists behind a login, in modelfisher's OWN profile.
 
     Returns the raw markup — a timeline has to be split from the DOM, so the
     `data-testid` markers cannot be stripped on the way here.
 
     Every refusal is one line and returns "": no session in the profile (the fix
     is named), or no browser at all. Nothing is ever read *out* of the profile:
-    llmfisher checks that the cookie store exists and never opens it, so the
+    modelfisher checks that the cookie store exists and never opens it, so the
     session stays the browser's business and no credential reaches a report,
     config.yaml or the environment.
     """
     if not _cookie_store().exists():
         print(f"    {C_DIM}not signed in: no session in {AUTH_PROFILE_DIR} — run "
-              f"`llmfisher discover-login x` from the desktop session, once{C_RESET}")
+              f"`modelfisher discover-login x` from the desktop session, once{C_RESET}")
         return ""
     print(f"    {C_DIM}signed-in source, read-only: browsing with the profile at "
           f"{AUTH_PROFILE_DIR} (nothing is posted, liked or followed){C_RESET}")
@@ -2096,7 +2096,7 @@ def _static_page(url: str, timeout: int = 25) -> str:
     """
     try:
         resp = requests.get(url, timeout=timeout,
-                            headers={"User-Agent": "Mozilla/5.0 (llmfisher discovery)"})
+                            headers={"User-Agent": "Mozilla/5.0 (modelfisher discovery)"})
     except Exception:                                   # noqa: BLE001 - a lead, not a crash
         return ""
     if resp.status_code != 200:
@@ -2430,7 +2430,7 @@ def run_discovery_phase(all_providers: Dict[str, Dict[str, Any]], config: dict,
         "typesafe": typesafe_config(),
         "sites": list(sites),
         # Which of them were read signed-in, so a reader can tell at a glance
-        # whether this pass browsed with llmfisher's own account.
+        # whether this pass browsed with modelfisher's own account.
         "x": list(x_sites),
         # null says the agent tier stayed off. Otherwise: which model read one hop
         # beyond the source page, and how far it was allowed to go.
@@ -2578,7 +2578,7 @@ def write_org_report(path: Path, report: Dict[str, Any]) -> None:
     """
     cands = report.get("candidates", [])
     applied = set(report.get("applied", []))
-    lines = ["#+TITLE: LLMFisher free-tier leads",
+    lines = ["#+TITLE: ModelFisher free-tier leads",
              f"#+DATE: {report.get('generated', '')}",
              "",
              f"{len(cands)} lead(s) from {len(report.get('sites', []))} page(s); "
@@ -2586,7 +2586,7 @@ def write_org_report(path: Path, report: Dict[str, Any]) -> None:
              "",
              "None of these work yet: each needs a free account and an API key, which",
              "only a person can create. Once a key is in the environment, a normal",
-             "`llmfisher sync` probes that provider like any other."]
+             "`modelfisher sync` probes that provider like any other."]
     # Which pages this pass read, and which of them it read while signed in: that
     # is the browsing that carries a person's account, so it belongs in the record.
     signed = set(report.get("x", []))
@@ -2715,7 +2715,7 @@ def save_candidates(path: Path, candidates: List[Dict[str, Any]]) -> None:
     existing = {c.get("provider"): c for c in load_candidates(path)}
     for cand in candidates:
         existing[cand["provider"]] = cand
-    payload = {"_comment": "Generated by `llmfisher sync --discover-apply`. "
+    payload = {"_comment": "Generated by `modelfisher sync --discover-apply`. "
                            "Merged into the provider registry by sync.py; delete an "
                            "entry here to stop syncing that provider.",
                "providers": [existing[name] for name in sorted(existing)]}
@@ -2725,7 +2725,7 @@ def save_candidates(path: Path, candidates: List[Dict[str, Any]]) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The one-time, human-driven sign-in (llmfisher's own durable profile)
+# The one-time, human-driven sign-in (modelfisher's own durable profile)
 # --------------------------------------------------------------------------- #
 
 def login_command(site: str, url: Optional[str] = None,
@@ -2756,7 +2756,7 @@ def browser_login(site: str = "x", url: Optional[str] = None,
     """Open the sign-in page in the durable profile and wait for the human.
 
     True once the profile holds a cookie store. Existence is all we check —
-    llmfisher never opens that file, so the session stays the browser's
+    modelfisher never opens that file, so the session stays the browser's
     business and no credential ever reaches this repo, the config or the env.
     """
     if not (url or site in LOGIN_URLS):
@@ -2791,22 +2791,22 @@ def browser_login(site: str = "x", url: Optional[str] = None,
     return False
 
 
-LOGIN_USAGE = """usage: llmfisher discover-login [site]
+LOGIN_USAGE = """usage: modelfisher discover-login [site]
 
-Open one sign-in page in LLMFisher's OWN durable browser profile, so a later
-`llmfisher discover` run can read free-tier announcements that sit behind a
+Open one sign-in page in ModelFisher's OWN durable browser profile, so a later
+`modelfisher discover` run can read free-tier announcements that sit behind a
 login. You sign in by hand, once; the session stays in the profile directory
-and is never read, copied or reported by llmfisher.
+and is never read, copied or reported by modelfisher.
 
   sites:  {sites}
 
-profile:  {profile}   (override with LLMFISHER_BROWSER_PROFILE)
+profile:  {profile}   (override with MODELFISHER_BROWSER_PROFILE)
 browser:  {browser}   (override with CHROMIUM_BIN)
 """
 
 
 def main() -> None:
-    """Console entry for `llmfisher discover-login [site]`."""
+    """Console entry for `modelfisher discover-login [site]`."""
     argv = sys.argv[1:]
     usage = LOGIN_USAGE.format(sites=", ".join(sorted(LOGIN_URLS)),
                               profile=AUTH_PROFILE_DIR, browser=BROWSER_BIN)

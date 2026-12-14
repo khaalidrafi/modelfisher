@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Unified LLMFisher sync orchestrator.
+Unified ModelFisher sync orchestrator.
 
 Catches all working models in the user's API subscriptions and writes
 them into a GoModel gateway config. Domain logic lives in dedicated
@@ -86,7 +86,7 @@ def rule(title: str, char: str = "=") -> None:
 
 
 def banner() -> None:
-    """Print the LLMFisher startup banner."""
+    """Print the ModelFisher startup banner."""
     fish = (
         "        __    _     __  __                 \n"
         "       / /   | |   / / / /  ___  _ __ ___  \n"
@@ -95,8 +95,8 @@ def banner() -> None:
         "    /_____|  |_|/_/ /_/    \\___/|_|  \\___| \n"
     )
     print(f"{C.CYAN}{fish}{C.RESET}")
-    print(f"{C.BOLD}{C.GREEN}  LLMFisher{C.RESET} — catch every working model in your subscriptions")
-    print(f"{C.DIM}  https://github.com/your/llmfisher{C.RESET}\n")
+    print(f"{C.BOLD}{C.GREEN}  ModelFisher{C.RESET} — catch every working model in your subscriptions")
+    print(f"{C.DIM}  https://github.com/your/modelfisher{C.RESET}\n")
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +163,7 @@ def save_config(config: dict, path: Path, header_lines: Optional[List[str]] = No
 # `config/config.yaml` at start and on `gomodel --reload`, and nothing else
 # (docs: advanced/cli.org "Configuration reload"). Without a reload the sync's
 # whole output sits unread until someone restarts the container — which is the
-# failure llmfisher users kept hitting ("the new provider is not on /v1/models").
+# failure modelfisher users kept hitting ("the new provider is not on /v1/models").
 #
 # `--reload` is the documented, zero-downtime way: it loads and validates the
 # new file FIRST and exits non-zero rather than swapping in a bad config, keeps
@@ -207,7 +207,7 @@ def reload_settings() -> dict:
 def _unix_api(socket_path: str, timeout: int):
     """Docker's HTTP API over its unix socket, as `call(method, path, body)`.
 
-    There is no `docker` CLI to shell out to — neither in the llmfisher image nor
+    There is no `docker` CLI to shell out to — neither in the modelfisher image nor
     on the Guix host this runs from — while the socket itself is mounted
     read-only into the container by docker-compose.yml. Speaking the API directly
     costs no dependency and works identically from either place. Returns the raw
@@ -299,7 +299,7 @@ def reload_gateway(settings: Optional[dict] = None, api=None) -> bool:
     Never raises and never changes the sync's exit code. The sync's job is the
     file; getting the gateway to read it is a bonus step that can legitimately
     fail — from a host with no socket, from a container that is not running
-    because llmfisher runs before it, or from a config the gateway refuses to
+    because modelfisher runs before it, or from a config the gateway refuses to
     load. Each of those prints one line saying what to do instead.
     """
     cfg = settings or reload_settings()
@@ -324,7 +324,7 @@ def reload_gateway(settings: Optional[dict] = None, api=None) -> bool:
                   f"{status} ({_api_message(body)}) — run `{manual}`")
             return False
         # Only running containers are listed, and the shortest name wins: the
-        # service container (`llmfisher-gomodel-1`) over a `…-gomodel-run-abc`
+        # service container (`modelfisher-gomodel-1`) over a `…-gomodel-run-abc`
         # throwaway from `docker compose run`, which shares the hint.
         matches = [c for c in (_json_of(body) or [])
                    if cfg["container"] in "".join(c.get("Names") or [])]
@@ -472,7 +472,7 @@ def normalize_model_id(model_id: str) -> str:
 
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="LLMFisher: catch all working models in your API subscriptions.",
+        description="ModelFisher: catch all working models in your API subscriptions.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -484,7 +484,7 @@ Examples:
   python sync.py --list-typesafe    # which TypeSafe models this key serves
 """)
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    p.add_argument("--debug", action="store_true", help="Enable debug output via LLMFISHER_DEBUG env var")
+    p.add_argument("--debug", action="store_true", help="Enable debug output via MODELFISHER_DEBUG env var")
 
 
     group = p.add_mutually_exclusive_group()
@@ -609,7 +609,7 @@ def main() -> None:
     args.image_gateway = args.image_gateway or DEFAULT_IMAGE_GATEWAY
     # Enable detailed debug logging when --debug is requested.
     if args.debug:
-        os.environ["LLMFISHER_DEBUG"] = "1"
+        os.environ["MODELFISHER_DEBUG"] = "1"
 
     # The TypeSafe registry is the AI layer's own config, so it lists itself
     # before any provider work: no probing, no cache, no gateway involved.
@@ -749,7 +749,7 @@ def main() -> None:
         persist_state = True
 
     banner()
-    rule("LLMFisher Unified Sync")
+    rule("ModelFisher Unified Sync")
     print(f"  {C.BOLD}Config:{C.RESET}    {args.config}")
     if args.providers:
         print(f"  {C.BOLD}Providers:{C.RESET} {', '.join(names)}")

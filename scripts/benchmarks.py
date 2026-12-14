@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Benchmark sync for LLMFisher.
+Benchmark sync for ModelFisher.
 
 Fetches model rankings from benchmark sources, matches them against models
 in GoModel config.yaml, and creates ranked virtual models.
@@ -832,7 +832,7 @@ def run_benchmarks(config: dict, config_path: Path,
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="LLMFisher benchmark sync: rank models by external benchmarks.")
+        description="ModelFisher benchmark sync: rank models by external benchmarks.")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     p.add_argument("--sources", type=str, help="Comma-separated benchmark source names")
     p.add_argument("--list-sources", action="store_true")
@@ -867,7 +867,7 @@ def main() -> None:
         sources = [s.strip() for s in args.sources.split(",") if s.strip()]
 
     print("=" * 70)
-    print("LLMFisher Benchmark Sync")
+    print("ModelFisher Benchmark Sync")
     print(f"  Config: {args.config}")
     if args.dry_run:
         print("  Mode:   DRY RUN")

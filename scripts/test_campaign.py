@@ -190,7 +190,7 @@ def test_a_jev_provider_is_declared_without_ever_being_probed_or_pooled(monkeypa
     that pair, and a `models` key keeps the whole thing offline.
 
     The entry is written out here rather than read from sync_config.py, because this
-    account has no OpenRouter subscription and llmfisher's Jev key goes straight to
+    account has no OpenRouter subscription and modelfisher's Jev key goes straight to
     api.typesafe.ai — that route needs no gateway provider at all. What a GoModel v0.1.98+
     operator adds is exactly this shape, with TypeSafe's own `ts-…` key in the gateway's
     environment under the name the entry picks.

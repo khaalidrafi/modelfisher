@@ -1,14 +1,14 @@
 # --------------------------------------------------------------------------- #
-# LLMFisher + GoModel
+# ModelFisher + GoModel
 #
 # Usage:
 #   docker compose up
 #
-# On boot: llmfisher syncs once, exits, then gomodel starts.
+# On boot: modelfisher syncs once, exits, then gomodel starts.
 # --------------------------------------------------------------------------- #
 
 services:
-  llmfisher:
+  modelfisher:
     build: .
     env_file:
       - .env
@@ -69,7 +69,7 @@ services:
       # on, instead of waiting out the 600s default on a hung free tier.
       - HTTP_RESPONSE_HEADER_TIMEOUT=30
 
-      # The model catalogue is maintained by llmfisher (write + `--reload`),
+      # The model catalogue is maintained by modelfisher (write + `--reload`),
       # so the gateway's own refresh is redundant polling on this machine:
       # full refresh every 6h, failed-provider recheck every 5min.
       - CACHE_REFRESH_INTERVAL=21600

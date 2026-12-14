@@ -485,7 +485,7 @@ def test_run_discovery_reports_candidates(monkeypatch):
 
 
 def test_sync_module_does_not_import_the_ai_layer():
-    """`llmfisher sync` must not pull in discovery unless --discover is passed."""
+    """`modelfisher sync` must not pull in discovery unless --discover is passed."""
     import sync  # noqa: F401
     assert not any(m.startswith("typesafe") for m in sys.modules)
     # Every `import discovery` in sync.py is inside a function body, so a plain
@@ -496,13 +496,13 @@ def test_sync_module_does_not_import_the_ai_layer():
 
 
 def test_discover_alias_runs_sync_with_the_opt_in_flag(monkeypatch):
-    """`llmfisher discover` is shorthand for `sync --discover`, nothing more."""
+    """`modelfisher discover` is shorthand for `sync --discover`, nothing more."""
     import cli
     called = []
-    monkeypatch.setattr(sys, "argv", ["llmfisher", "discover", "--dry-run"])
+    monkeypatch.setattr(sys, "argv", ["modelfisher", "discover", "--dry-run"])
     monkeypatch.setattr("sync.main", lambda: called.append(list(sys.argv)))
     cli.main()
-    assert called == [["llmfisher sync", "--discover", "--dry-run"]]
+    assert called == [["modelfisher sync", "--discover", "--dry-run"]]
 
 
 def test_discovery_phase_reports_nothing_without_a_key(monkeypatch, tmp_path):
@@ -780,7 +780,7 @@ def test_a_calendar_deadline_becomes_the_expiry_day():
 def test_a_signup_relative_grant_gets_a_conservative_expiry():
     """A credit measured from signup has no calendar deadline.
 
-    llmfisher cannot know when (or whether) the key gets claimed, so the entry is
+    modelfisher cannot know when (or whether) the key gets claimed, so the entry is
     given the window counted from the day it was found: the provider disappears
     from the registry rather than lingering as a broken entry forever. Losing an
     offer a few days early is recoverable; a dead provider in config.yaml is not.
@@ -1119,7 +1119,7 @@ def test_apply_phase_persists_only_the_selected_lead(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- #
 
 # A trimmed X search-results DOM, shaped like what `--dump-dom` returns: the
-# attributes llmfisher reads (data-testid, datetime) and nothing else.
+# attributes modelfisher reads (data-testid, datetime) and nothing else.
 X_TIMELINE = """
 <div data-testid="cellInnerDiv"><article role="article">
  <div data-testid="User-Name"><a href="/gmicloud"><span>GMICloud</span></a>
@@ -1352,7 +1352,7 @@ def test_the_x_pages_are_off_until_a_search_or_account_is_named(monkeypatch):
 
 def test_the_org_report_lists_an_x_source_as_a_source(tmp_path):
     """A reader must see that a timeline, not a listing page, produced the lead —
-    and that reading it went through llmfisher's own signed-in profile."""
+    and that reading it went through modelfisher's own signed-in profile."""
     x = "https://x.com/search?q=free"
     path = tmp_path / "x.org"
     d.write_org_report(path, {"candidates": [], "applied": [],
@@ -1367,14 +1367,14 @@ def test_the_org_report_lists_an_x_source_as_a_source(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# The durable, signed-in browser profile (llmfisher's own, never the user's)
+# The durable, signed-in browser profile (modelfisher's own, never the user's)
 # --------------------------------------------------------------------------- #
 
 def test_login_profile_is_not_the_throwaway_render_profile():
     """Public-page renders must not run inside the profile holding a live session,
     and the session profile must not be wiped with /tmp."""
     assert str(d.AUTH_PROFILE_DIR) != d.BROWSER_PROFILE
-    assert "llmfisher" in str(d.AUTH_PROFILE_DIR)
+    assert "modelfisher" in str(d.AUTH_PROFILE_DIR)
     # Explicitly NOT the user's daily browser profile.
     assert ".config/chromium" not in str(d.AUTH_PROFILE_DIR)
 
@@ -1400,7 +1400,7 @@ def test_login_creates_a_private_profile_and_reports_success(monkeypatch, tmp_pa
 
     def fake_run(cmd, **kw):
         (profile / "Default").mkdir(parents=True)
-        (profile / "Default" / "Cookies").write_text("not read by llmfisher")
+        (profile / "Default" / "Cookies").write_text("not read by modelfisher")
         return MagicMock(returncode=0)
     ran = []
     monkeypatch.setattr(d.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or fake_run(cmd))
@@ -1651,7 +1651,7 @@ def test_a_gateway_that_has_not_reloaded_names_the_restart(monkeypatch):
 
     GoModel reads config.yaml at boot, so the very first System One request after
     a sync that added the provider always fails this way. Without the hint it
-    looks like llmfisher wrote a bad entry.
+    looks like modelfisher wrote a bad entry.
     """
     stale = MagicMock(status_code=400, headers={},
                       text='{"error":{"message":"no provider found for provider '
@@ -1861,7 +1861,7 @@ def test_a_block_with_nothing_to_read_costs_nothing(monkeypatch):
 
 def test_the_reader_model_is_asked_through_the_users_gateway(monkeypatch):
     """No new key, no new dependency: the same gateway the user's agents use, paid
-    for by the same master key, and the model default is llmfisher's own `free` VM."""
+    for by the same master key, and the model default is modelfisher's own `free` VM."""
     seen = {}
 
     def fake_post(url, headers=None, json=None, timeout=None, **kw):

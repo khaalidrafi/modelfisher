@@ -104,12 +104,12 @@ speed-critical volume · deep-reasoning escalations = Gemini 4 Carbon/Argon or G
 
 ---
 
-## 4. This repo: `khaalidrafi/llmfisher`
+## 4. This repo: `khaalidrafi/modelfisher`
 
 | | |
 |---|---|
 | Default branch | `ai/main` |
-| HEAD | `8b766c1bf` — docs: HUMANS.md — human-facing guide to llmfisher |
+| HEAD | `8b766c1bf` — docs: HUMANS.md — human-facing guide to modelfisher |
 | Last commit | 2026-11-18T07:36:26Z |
 | Last push | 2026-11-24T01:44:12Z |
 | Open issues+PRs | 0 |

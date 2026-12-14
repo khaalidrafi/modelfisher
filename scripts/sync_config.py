@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Provider and benchmark configuration for LLMFisher sync.
+Provider and benchmark configuration for ModelFisher sync.
 
 THIS IS THE ONLY FILE YOU EDIT.
 
@@ -386,7 +386,7 @@ PROVIDERS = {
     #
     # Careful when spot-checking it by hand: `curl` and `requests` get 200, but
     # Python's urllib is refused with 403 Cloudflare "error code: 1010" (its bot
-    # signature rule). A urllib probe condemns a provider llmfisher reaches fine.
+    # signature rule). A urllib probe condemns a provider modelfisher reaches fine.
     # "navyai": {
     #     "base_url": "https://api.navy/v1",
     # },
@@ -410,7 +410,7 @@ PROVIDERS = {
     #                  "image": ["https://..."], "seed": 0}}
     #   GET  {gateway}/p/gmi-image/requests/<request_id>   # status/outcome
     #
-    # Or just run: uv run llmfisher image "a lighthouse at dawn"
+    # Or just run: uv run modelfisher image "a lighthouse at dawn"
     # ------------------------------------------------------------------ #
 
     "gmi-image": {
@@ -717,7 +717,7 @@ GATEWAY_RELOAD = {
 #     "cua-driver"   drive a live browser window (needs a display + the daemon)
 #   Override per run with --discover-driver / --discover-click.
 #
-# Nothing here is used by a plain `llmfisher sync`, and the finds are reported,
+# Nothing here is used by a plain `modelfisher sync`, and the finds are reported,
 # not configured: signing up and adding the provider is the user's job.
 # --------------------------------------------------------------------------- #
 
@@ -727,7 +727,7 @@ DISCOVERY = {
     "sites": [
         "https://raw.githubusercontent.com/open-free-llm-api/awesome-freellm-apis/main/README.md",
         "https://raw.githubusercontent.com/amardeeplakshkar/awesome-free-llm-apis/main/README.md",
-        # Measured: 13 provider blocks llmfisher does not already have, 6 of them
+        # Measured: 13 provider blocks modelfisher does not already have, 6 of them
         # carrying a docs/signup link the reader tier can follow — the richest of
         # the three seeds for prose, and the only one that names per-country hosts.
         "https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/README.md",
@@ -760,8 +760,8 @@ DISCOVERY = {
     "driver": "chromium",
     "click": None,
     # Optional X.com source, off until you name something here. A search string or
-    # an @account becomes one page read with llmfisher's OWN signed-in profile
-    # (~/.cache/llmfisher/browser — sign it in once with `llmfisher discover-login x`
+    # an @account becomes one page read with modelfisher's OWN signed-in profile
+    # (~/.cache/modelfisher/browser — sign it in once with `modelfisher discover-login x`
     # from the desktop). Posts are cut up by code and judged by Jev exactly like a
     # listing page; the browsing is read-only (nothing posted, liked or followed),
     # and no cookie is ever read into a report. X's terms forbid automated access
@@ -781,7 +781,7 @@ DISCOVERY = {
     "agent": {"model": "free", "max_hops": 1, "max_pages": 6},
     # Optional third check, only with `sync --discover --discover-official`. It closes
     # the other half of the loop: a directory row says "free", the VENDOR's own page
-    # says whether it is free today. For each lead llmfisher reads the vendor's pricing
+    # says whether it is free today. For each lead modelfisher reads the vendor's pricing
     # page (a link the page itself named first, else https://<registered-domain>/pricing
     # and /free — never a host nobody mentioned, never a private address) and puts the
     # same two bars to it again: free-tier, needs-no-payment. It reports; it never
@@ -839,11 +839,11 @@ DISCOVERY = {
 # our side. The version that answered is printed per request and can be read
 # back from any response's "model" field.
 #
-# Nothing here is used by a plain `llmfisher sync`. `TYPESAFE_MODEL` in the
+# Nothing here is used by a plain `modelfisher sync`. `TYPESAFE_MODEL` in the
 # environment overrides "model" for one run, which is how a candidate pin gets
 # tried. The key stays in the environment — never in this file.
 #
-#   uv run llmfisher sync --list-typesafe   # what this key serves, and does it answer
+#   uv run modelfisher sync --list-typesafe   # what this key serves, and does it answer
 # --------------------------------------------------------------------------- #
 
 TYPESAFE = {

@@ -1,4 +1,4 @@
-# HUMANS.md — llmfisher
+# HUMANS.md — modelfisher
 
 A guide for humans navigating and developing this codebase. Written
 2026-11-18 per the org-wide rule that every agent-developed repo
@@ -23,7 +23,7 @@ free/callable, and builds ranked virtual models. Output:
 | `benchmarks.py` | Benchmark domain (Artificial Analysis etc.); field mappings live here. |
 | `agents.py` | Agent domain: config sync for all clients (opencode, goose, ...). |
 | `discovery.py` | OPTIONAL AI domain: fish for free providers/campaigns beyond the registry, using Jev for the judgments. Never loaded by a plain sync. Writes `discovery_report.org` at the project root (the leads as a human TODO list) + `config/discovery_report.json`; `--discover-apply` persists to `config/discovered_providers.json`. |
-| `images.py` | Media domain: the `llmfisher image` CLI (caught generators or campaign media providers, over GoModel routes). |
+| `images.py` | Media domain: the `modelfisher image` CLI (caught generators or campaign media providers, over GoModel routes). |
 | `Dockerfile`, `docker-compose.yml`, `uv.lock`, `scripts/` | The Docker + UV deployment lanes. |
 
 ## Invariants and gotchas

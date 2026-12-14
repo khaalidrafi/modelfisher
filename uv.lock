@@ -154,7 +154,7 @@ wheels = [
 ]
 
 [[package]]
-name = "llmfisher"
+name = "modelfisher"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

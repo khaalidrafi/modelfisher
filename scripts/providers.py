@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Provider domain for LLMFisher sync.
+Provider domain for ModelFisher sync.
 
 Owns everything provider-specific: auth styles, model fetching formats,
 chat filtering rules, probe quirks per GoModel provider type — plus the
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 def debug_log(msg: str):
-    if os.environ.get("LLMFISHER_DEBUG") == "1":
+    if os.environ.get("MODELFISHER_DEBUG") == "1":
         print(f"  [DEBUG] {msg}", file=sys.stderr)
 
 
@@ -1127,7 +1127,7 @@ def error_detail(body) -> str:
                              \\"message\\":\\"No route for that URI\\"}]}"}}
 
     One read of `_extract_message` stops at the wrapper and hands back escaped
-    JSON, which is why `llmfisher image --list` printed 10 unreadable lines where
+    JSON, which is why `modelfisher image --list` printed 10 unreadable lines where
     it should have said "No route for that URI". So: read, and if what came back
     is itself an error object, read again. Bounded, because a body that recurses
     forever is a body with no sentence in it.
@@ -1370,7 +1370,7 @@ def _probe_openai_compat(gomodel_type: str, base_url: str, api_key: str,
     for attempt in range(max_retries + 1):
         try:
             # ---------- DEBUG INFO ----------
-            if os.getenv("LLMFISHER_DEBUG") == "1":
+            if os.getenv("MODELFISHER_DEBUG") == "1":
                 # Show which endpoint we hit and the (truncated) payload.
                 try:
                     payload_str = json.dumps(payload)[:500]
@@ -1382,7 +1382,7 @@ def _probe_openai_compat(gomodel_type: str, base_url: str, api_key: str,
                 )
             # --------------------------------
             r = requests.post(url, headers=headers, json=payload, timeout=timeout)
-            if os.getenv("LLMFISHER_DEBUG") == "1":
+            if os.getenv("MODELFISHER_DEBUG") == "1":
                 # Show a snippet of the raw response for debugging.
                 body_snippet = r.text[:1000].replace("\n", " ")
                 print(
@@ -1438,7 +1438,7 @@ def _probe_gemini(base_url: str, api_key: str, model_id: str,
     for attempt in range(max_retries + 1):
         try:
             # ---------- DEBUG INFO ----------
-            if os.getenv("LLMFISHER_DEBUG") == "1":
+            if os.getenv("MODELFISHER_DEBUG") == "1":
                 # Show which endpoint we hit and the (truncated) payload.
                 try:
                     payload_str = json.dumps(payload)[:500]
@@ -1450,7 +1450,7 @@ def _probe_gemini(base_url: str, api_key: str, model_id: str,
                 )
             # --------------------------------
             r = requests.post(url, headers=headers, json=payload, timeout=max(timeout, 90))
-            if os.getenv("LLMFISHER_DEBUG") == "1":
+            if os.getenv("MODELFISHER_DEBUG") == "1":
                 # Show a snippet of the raw response for debugging.
                 body_snippet = r.text[:1000].replace("\n", " ")
                 print(
@@ -2777,7 +2777,7 @@ def build_image_vms(config: dict, cache: dict) -> int:
     A pool name that belongs to a DECLARED PROVIDER is never written. `gmi`'s
     sibling would be `gmi-image`, and `sync_config.py` really does declare a
     `gmi-image` media provider, so the pool would either clobber that provider's
-    own chat VM or hijack the name `llmfisher image --target gmi-image` — which
+    own chat VM or hijack the name `modelfisher image --target gmi-image` — which
     is the passthrough the campaign needs, because the images endpoint cannot
     reach it. A provider's declared name wins; its generators stay reachable as
     `gmi/<model>` and inside `free-image`, and the skip is printed, not silent.
