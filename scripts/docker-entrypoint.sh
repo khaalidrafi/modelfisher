@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # --------------------------------------------------------------------------- #
-# llmfisher docker entrypoint
+# modelfisher docker entrypoint
 #
 # Checks a timestamp cache to decide if sync is needed.
 #   SYNC_INTERVAL unset/empty  → one-shot sync every boot (no cache check).
@@ -13,12 +13,12 @@ set -euo pipefail
 #   SYNC_INTERVAL=7d
 #   SYNC_INTERVAL=604800 # seconds
 #
-# The timestamp cache lives at /app/config/.llmfisher_last_sync.
+# The timestamp cache lives at /app/config/.modelfisher_last_sync.
 # Gomodel starts after this container exits (one-shot mode).
 # --------------------------------------------------------------------------- #
 
-CACHE_FILE="/app/config/.llmfisher_last_sync"
-SYNC_BIN="llmfisher"
+CACHE_FILE="/app/config/.modelfisher_last_sync"
+SYNC_BIN="modelfisher"
 
 # Parse interval into seconds.
 parse_interval() {
@@ -65,7 +65,7 @@ sync_needed() {
 # gateway to re-read its config twice per sync, and the old SIGHUP-over-the-socket
 # approach was measured NOT to pick up a new provider.
 run_sync() {
-    echo "$(date -Iseconds)  Starting llmfisher sync..."
+    echo "$(date -Iseconds)  Starting modelfisher sync..."
     local rc=0
     $SYNC_BIN sync "$@" || rc=$?
     if [ "$rc" -eq 0 ]; then

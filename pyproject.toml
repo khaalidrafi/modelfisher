@@ -1,5 +1,5 @@
 [project]
-name = "llmfisher"
+name = "modelfisher"
 version = "0.1.0"
 description = "Catch all working models in your API subscriptions into a GoModel gateway config"
 requires-python = ">=3.13"
@@ -9,7 +9,7 @@ dependencies = [
 ]
 
 [project.scripts]
-llmfisher = "scripts.cli:main"
+modelfisher = "scripts.cli:main"
 sync = "scripts.cli:sync_main"
 discover = "scripts.cli:discover_main"
 agents = "scripts.cli:agents_main"
@@ -19,7 +19,7 @@ discover-login = "scripts.cli:discover_login_main"
 
 [tool.uv]
 # No npm-style [scripts] table in uv — [project.scripts] entry points above
-# provide `uv run llmfisher sync`, `uv run sync`, `uv run agents`, ...
+# provide `uv run modelfisher sync`, `uv run sync`, `uv run agents`, ...
 
 [build-system]
 # hatchling is pure Python — works on Guix (uv_build's native binary

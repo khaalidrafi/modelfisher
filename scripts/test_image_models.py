@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for image-generation model detection and the `-image` model pools.
 
-Until this feature llmfisher only ever caught *chat* models, and a generation
+Until this feature modelfisher only ever caught *chat* models, and a generation
 model was reachable solely by hand-declaring a whole media provider (`gmi-image`)
 and calling it through GoModel's passthrough. Providers now report generation
 models in their ordinary listings — Gemini's `gemini-3-pro-image`, Cloudflare's
@@ -17,7 +17,7 @@ Three rules, all of them the user's, hold this together:
    GoModel does not enforce this for us — its docs are explicit that "modes and
    categories drive dashboard grouping only — routing never blocks on them", so
    `/v1/chat/completions` will happily forward an image model. The only guard is
-   the one llmfisher builds.
+   the one modelfisher builds.
 3. **Free means free for the image too.** This is a free-tier fisher; a model
    with a non-zero image price must not be caught, or one draw through a VM
    would bill the account.
@@ -501,7 +501,7 @@ def test_a_pool_never_takes_a_declared_providers_own_name():
     """The collision `sync_config.py` actually ships: a provider `gmi` serving a
     generator wants the sibling `gmi-image`, and `gmi-image` is already a
     declared media provider — the name a person types for the passthrough
-    (`llmfisher image --target gmi-image`). The images endpoint cannot reach that
+    (`modelfisher image --target gmi-image`). The images endpoint cannot reach that
     provider at all (its base_url is its own job queue), so a pool wearing the
     name would be a route that always fails. The provider wins; the generators
     stay reachable inside `free-image`, and the skip is printed."""
@@ -872,7 +872,7 @@ def test_a_reference_is_sent_as_an_openai_input_reference(tmp_path, monkeypatch)
 
 def test_the_default_target_prefers_an_image_pool_over_a_media_provider():
     """The point of the feature: with detected generators configured, a bare
-    `llmfisher image "…"` uses the real endpoint, not the beta passthrough."""
+    `modelfisher image "…"` uses the real endpoint, not the beta passthrough."""
     kind, name = img_mod.choose_target(SimpleNamespace(target=None, provider=None,
                                                       model=None),
                                        *choose_args())
@@ -1252,7 +1252,7 @@ class TestImageVerificationGate:
 
         Measured 2026-10-09: GoModel forwards a provider's error as the `message`
         *string* of its own error object, so the sentence is two layers down. A
-        single read lands on the wrapper, which is why `llmfisher image --list`
+        single read lands on the wrapper, which is why `modelfisher image --list`
         first printed 10 lines of escaped JSON where it should have said
         "No route for that URI". A body with no message to find is kept whole
         rather than turned into "{}".

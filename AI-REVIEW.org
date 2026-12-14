@@ -1,4 +1,4 @@
-#+TITLE: LLMFisher — what a human should review
+#+TITLE: ModelFisher — what a human should review
 #+DATE: <2026-10-04 Sat>
 #+OPTIONS: toc:nil num:nil
 
@@ -200,8 +200,8 @@ tokens each). =api.typesafe.ai= refuses both =jev-1.13= and =typesafe/jev-1.13=.
 
 #+BEGIN_SRC sh
 uv run python -m pytest scripts/ -q                 # 741 passed host-side
-uv run llmfisher sync --list-typesafe               # walks every route, prints which host answered
-docker compose run --rm --entrypoint python llmfisher -c \
+uv run modelfisher sync --list-typesafe               # walks every route, prints which host answered
+docker compose run --rm --entrypoint python modelfisher -c \
   "import sys; sys.path.insert(0,'/app/scripts'); import sync; print(sync.in_container(), sync.gateway_root())"
 #+END_SRC
 
@@ -231,7 +231,7 @@ upstream-probe functions are asserted gone by
 =test_the_upstream_image_probes_are_gone=.
 
 *Measured, live, on this account* (=docker compose build= then
-=run --rm llmfisher --probe-images --image-gateway http://gomodel:8080 --ignore-cache=,
+=run --rm modelfisher --probe-images --image-gateway http://gomodel:8080 --ignore-cache=,
 2026-10-09): *19 draws, 0 pictures.*
 
 | answer                            | n  | whose fault     |
@@ -262,7 +262,7 @@ gateway and not about the code: *there is currently no working free image route.
    =sync_config.py= so the 10 never even reach =--list=. Nothing is wrong with either;
    the current code chose "declare, do not pool" and it is reversible in one edit.
 2. *Should =--probe-images= be on by default?* It is opt-in now, which means a plain
-   =llmfisher sync= cannot tell you a pool rotted. A 30-day TTL
+   =modelfisher sync= cannot tell you a pool rotted. A 30-day TTL
    (=IMAGE_VERDICT_TTL_HOURS=) is also a guess: long enough that an ordinary run spends
    nothing, short enough to notice a model that went paid. If you would rather hear
    about it, say so and the flag can default on with a printed cost warning.
@@ -276,7 +276,7 @@ gateway and not about the code: *there is currently no working free image route.
 *One thing this session's run exposed, now fixed but worth a look:* GoModel wraps an
 upstream error as the =message= *string* of its own error object, so the provider's
 sentence is two JSON layers down. =providers.error_detail()= unwraps it; without it
-=llmfisher image --list= printed 200 characters of escaped JSON where it should have
+=modelfisher image --list= printed 200 characters of escaped JSON where it should have
 printed =No route for that URI=. A recorded refusal is also capped at 500 chars, which
 can cut that JSON in half, so =draw_once()= extracts the sentence *before* storing.
 
@@ -385,7 +385,7 @@ Two claims to check before trusting the fix:
 
 *Decision to make:* today the run writes both legs and warns. The alternative is to
 /refuse/ the container-local write — no file created, one clear line instead — which
-is tidier but loses a legitimate use: an operator running llmfisher as a persistent
+is tidier but loses a legitimate use: an operator running modelfisher as a persistent
 container whose home /is/ a volume. Say which you want and it is a five-line change.
 
 *Review:* =scripts/agents.py= (=in_container=, =leg_reaches_the_host=, the block at the
@@ -433,7 +433,7 @@ bind of the file that already exists:
 
 #+BEGIN_SRC sh
 docker compose run --rm -v "$PWD/discovery_report.org:/app/discovery_report.org" \
-  llmfisher --discover --discover-verify --discover-official
+  modelfisher --discover --discover-verify --discover-official
 #+END_SRC
 
 *Why the agent did not just fix this:* =docker-compose.yml= carries your own
@@ -481,7 +481,7 @@ inferred:
 *Read this before using the free lane for real work*: every one of the 17 free-suffixed
 ids carries =mayTrainOnYourPrompts: True= in kilo's own =/models= listing (measured
 2026-10-04 — 17/17 free, 12 of the 384 paid ids too). The field is machine-readable
-and llmfisher ignores it today. *Possible next task:* surface it — a ⚠️ line per
+and modelfisher ignores it today. *Possible next task:* surface it — a ⚠️ line per
 provider at sync, a =training:= stamp on the model description a client shows, or a
 pool that excludes such models the way =aggregate_vm_excluded= pools them out.
 
@@ -563,7 +563,7 @@ was not used.
 
 * DONE The 429 rule: a spent monthly quota keeps its models free      :probe:
 :PROPERTIES:
-:CATEGORY: llmfisher
+:CATEGORY: modelfisher
 :END:
 
 What to review in =scripts/providers.py= is one decision and its two boundaries:
@@ -606,11 +606,11 @@ Parse =^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)== for names, and for the
 present-and-length proof without exposing a secret:
 
 #+BEGIN_SRC sh
-docker compose run --rm --entrypoint python llmfisher \
+docker compose run --rm --entrypoint python modelfisher \
   -c 'import os; print(bool(os.getenv("TYPESAFE_API_KEY")), len(os.getenv("TYPESAFE_API_KEY") or ""))'
 #+END_SRC
 
-*To verify yourself:* =uv run llmfisher sync --list-typesafe= prints the host, the
+*To verify yourself:* =uv run modelfisher sync --list-typesafe= prints the host, the
 key variable and which build answered — today =https://api.typesafe.ai=,
 =TYPESAFE_API_KEY set=, =jev-1.13.0=. Nothing needed changing for Jev to use that
 key; it already did.
